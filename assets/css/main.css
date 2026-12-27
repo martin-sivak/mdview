@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "./theme.css";
+@import "./app.css";
+@import "./doc.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+html, body { height: 100%; }

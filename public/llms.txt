@@ -1,0 +1,20 @@
+# mdview
+
+> mdview is a free, open-source Markdown viewer that runs entirely in the web browser at https://mdview.martin-sivak.com. Files are read on the user's device and never uploaded. Made by Martin Sivák (https://martin-sivak.com), MIT licence.
+
+What it does:
+
+- Opens single Markdown files (.md, .markdown, .mdx, .qmd), several files, whole folders and .zip archives, by drag and drop or file picker.
+- Opens Markdown from a link: a raw file, a zip, a file on GitHub, or a whole public GitHub repository or folder. `https://mdview.martin-sivak.com/?url=<address>` opens a link directly.
+- Supports GitHub Flavored Markdown (tables, task lists, alerts, footnotes, math, Mermaid, emoji), Obsidian (wiki links, embeds, callouts, tags, comments, highlights), Pandoc (fenced divs, attributes, definition lists, sub/superscript), MkDocs (admonitions, abbreviations) and strict CommonMark. Every feature can be toggled.
+- Resolves relative images and links between files; shows a drop slot for each missing image.
+- Renders math with KaTeX, diagrams with Mermaid, and highlights code.
+- Lets the user restyle every element (fonts, sizes, colours, spacing, borders, heading numbering) or pick a preset; styles export and import as JSON.
+- Side-by-side editing with live preview; pasted images are saved into the workspace.
+- Exports to PDF (print), a standalone HTML file with everything embedded, Markdown, or a zip of the workspace.
+- Remembers open files on the device (IndexedDB) until the user chooses "Close all and forget". No account, no cookies; page views are counted with cookieless Vercel Web Analytics that never receives file names or contents.
+
+## Docs
+
+- [Guide](https://mdview.martin-sivak.com/guide): opening files, reading, editing, styling, flavours, syntax reference, exporting, privacy, keyboard shortcuts, FAQ
+- [Source code](https://github.com/martin-sivak/mdview)

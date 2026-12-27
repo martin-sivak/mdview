@@ -1,0 +1,66 @@
+<script setup lang="ts">
+// Dropdown menu: a trigger slot and a panel that closes on outside click,
+// Escape or choosing an item.
+import { onBeforeUnmount, ref, watch, nextTick } from "vue";
+
+const props = withDefaults(defineProps<{ align?: "left" | "right"; label: string }>(), { align: "left" });
+const open = ref(false);
+const root = ref<HTMLElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+
+function onDoc(e: Event) {
+  if (root.value && !root.value.contains(e.target as Node)) open.value = false;
+}
+function onKey(e: KeyboardEvent) {
+  if (!open.value) return;
+  if (e.key === "Escape") {
+    open.value = false;
+    (root.value?.querySelector("[data-trigger]") as HTMLElement | null)?.focus();
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const items = Array.from(panel.value?.querySelectorAll<HTMLElement>(".menu-item:not(:disabled)") ?? []);
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+    items[next]?.focus();
+  }
+}
+watch(open, async (v) => {
+  if (v) {
+    document.addEventListener("pointerdown", onDoc);
+    document.addEventListener("keydown", onKey);
+    await nextTick();
+    panel.value?.querySelector<HTMLElement>(".menu-item")?.focus();
+  } else {
+    document.removeEventListener("pointerdown", onDoc);
+    document.removeEventListener("keydown", onKey);
+  }
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDoc);
+  document.removeEventListener("keydown", onKey);
+});
+function close() {
+  open.value = false;
+}
+</script>
+
+<template>
+  <div ref="root" class="relative">
+    <button
+      type="button"
+      data-trigger
+      class="btn"
+      :aria-expanded="open"
+      aria-haspopup="menu"
+      :aria-label="props.label"
+      :title="props.label"
+      @click="open = !open"
+    >
+      <slot name="trigger" />
+    </button>
+    <div v-if="open" ref="panel" class="menu mt-1" :class="props.align === 'right' ? 'right-0' : 'left-0'" role="menu" @click="close">
+      <slot :close="close" />
+    </div>
+  </div>
+</template>
