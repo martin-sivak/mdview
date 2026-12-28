@@ -85,6 +85,12 @@ interface Backup {
  * unload backup's patches are made against.
  */
 const storedTexts = new Map<string, string>();
+/**
+ * Text of each document as it was opened (or last downloaded), so an edit that
+ * is undone back to it is not "edited" any more. Memory only: a document
+ * restored with edits has no known original and stays edited.
+ */
+const cleanTexts = new Map<string, string>();
 /** When this tab last wrote the unload backup */
 let backupWrittenAt = 0;
 
@@ -129,6 +135,7 @@ function revokeAll() {
   for (const u of urls.values()) URL.revokeObjectURL(u);
   urls.clear();
   views.clear();
+  cleanTexts.clear();
 }
 
 function forget(path: string) {
@@ -136,6 +143,7 @@ function forget(path: string) {
   if (u) URL.revokeObjectURL(u);
   urls.delete(path);
   views.delete(path);
+  cleanTexts.delete(path);
 }
 
 /** Blob URL of an image's display copy (see `views`); never of the original bytes. */
@@ -224,6 +232,7 @@ async function addFiles(
     if (path !== f.path) result.renamed++;
     forget(path);
     files.value.set(path, path === f.path ? f : { ...f, path });
+    if (f.kind === "md" && !f.dirty) cleanTexts.set(path, f.text ?? "");
     const v = shown[i];
     if (v) views.set(path, v);
     result.paths.push(path);
@@ -272,7 +281,8 @@ function removeFile(path: string): boolean {
 function updateText(path: string, text: string) {
   const f = files.value.get(path);
   if (!f || f.text === text) return;
-  files.value.set(path, { ...f, text, size: text.length, dirty: true });
+  const clean = cleanTexts.get(path);
+  files.value.set(path, { ...f, text, size: text.length, dirty: clean === undefined || text !== clean });
   touch();
   scheduleSave();
 }
@@ -480,7 +490,26 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
 function scheduleSave() {
   if (staleTab.value || storageBlocked || readFailed) return;
   // decided on every change: an edit at the far end of a big document can make the backup too big mid-burst
-  lastMaxWait = backupPossible() ? MAX_WAIT : MAX_WAIT_NO_BACKUP;
+  const covered = backupPossible();
+  if (!covered && saving === 0) {
+    // Nothing would catch this edit at unload (a multi-MB paste), and the
+    // preview re-render that follows it can block the page for most of a
+    // second, holding back any timer: save now, before that render (see
+    // writeIssued). While a save is running, later edits wait for the timers
+    // below, so a burst of keys does not queue one full save each.
+    cancelSave();
+    lastMaxWait = MAX_WAIT_NO_BACKUP;
+    let release!: () => void;
+    const p = new Promise<void>((r) => (release = r));
+    const handedOver = () => {
+      release();
+      if (issued === p) issued = null;
+    };
+    issued = p;
+    save(handedOver).finally(handedOver);
+    return;
+  }
+  lastMaxWait = covered ? MAX_WAIT : MAX_WAIT_NO_BACKUP;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(runSave, 400);
   const due = Date.now() + lastMaxWait;
@@ -489,6 +518,18 @@ function scheduleSave() {
     maxTimer = setTimeout(runSave, lastMaxWait);
     maxDue = due;
   }
+}
+
+/** Set while a save started at once by scheduleSave has not yet handed its data to IndexedDB */
+let issued: Promise<void> | null = null;
+
+/**
+ * Resolves once the save just started has issued its IndexedDB write (or gave
+ * up), null when none is starting. The editor holds back its preview render
+ * until then: the write is copied out and committed before that long task runs.
+ */
+function writeIssued(): Promise<void> | null {
+  return issued;
 }
 
 function runSave() {
@@ -510,11 +551,23 @@ function cancelSave() {
  * cleared by the next save) whenever they outgrow twice the size last proven
  * to fit, which also catches a full localStorage.
  */
+/**
+ * A document whose text in memory may not be what is stored: any edited one,
+ * and one undone back to its original after the edit was saved (no longer
+ * "edited", but storage still holds the edit).
+ */
+function unsaved(f: WsFile): boolean {
+  if (f.kind !== "md") return false;
+  if (f.dirty) return true;
+  const base = storedTexts.get(f.path);
+  return base !== undefined && base !== (f.text ?? "");
+}
+
 function backupPossible(): boolean {
   if (backupFailed) return false;
   let size = 0;
   for (const f of files.value.values()) {
-    if (f.kind !== "md" || !f.dirty) continue;
+    if (!unsaved(f)) continue;
     const text = f.text ?? "";
     const base = storedTexts.get(f.path);
     if (base === undefined || text.length <= PATCH_FROM) size += text.length;
@@ -556,7 +609,7 @@ function writeBackup(): boolean {
   try {
     const texts: Record<string, string | TextPatch> = {};
     for (const f of files.value.values()) {
-      if (f.kind !== "md" || !f.dirty) continue;
+      if (!unsaved(f)) continue;
       const text = f.text ?? "";
       const base = storedTexts.get(f.path);
       // a big document: only the edit since it was last stored (typically a few keys)
@@ -599,7 +652,7 @@ function clearBackup() {
   lsRemove(BACKUP_KEY);
 }
 
-async function save() {
+async function save(onIssued?: () => void) {
   if (staleTab.value) return;
   const record: StoredWorkspace = { files: [...files.value.values()], current: current.value, label: label.value, baseUrl: baseUrl.value, savedAt: Date.now() };
   storedCurrent = record.current;
@@ -608,7 +661,9 @@ async function save() {
   try {
     if (gen === contentGen) {
       // only the shown document changed: no revision, no announcement
-      await idbSet(IDB_CUR, record.current);
+      const put = idbSet(IDB_CUR, record.current);
+      onIssued?.();
+      await put;
       storageError.value = "";
       return;
     }
@@ -619,10 +674,12 @@ async function save() {
       const rev = Math.max(meta?.rev ?? 0, knownRev) + 1;
       // a big write can take seconds; closing the tab meanwhile (or a full disk) loses it without a trace
       lsSet(SAVING_KEY, JSON.stringify({ rev, tab: TAB }));
-      await idbSetMany([
+      const put = idbSetMany([
         [IDB_KEY, { ...record, rev }],
         [IDB_REV, { rev, tab: TAB } satisfies RevMeta],
       ]);
+      onIssued?.();
+      await put;
       lsRemove(SAVING_KEY);
       knownRev = rev;
       contentGen = gen;
@@ -704,6 +761,10 @@ async function doRestore() {
       }
       revokeAll();
       files.value = new Map(list.map((f) => [f.path, f]));
+      // a stored document without edits is its own original; one merged from the
+      // backup has its stored text as the original only if that had no edits
+      for (const f of data?.files ?? [])
+        if (f.kind === "md" && !f.dirty && typeof f.text === "string" && files.value.has(f.path)) cleanTexts.set(f.path, f.text);
       structure.value++;
       list.forEach((f, i) => {
         const v = shown[i];
@@ -770,7 +831,11 @@ async function zipAll(): Promise<Blob> {
 }
 
 function markClean(only?: string[]) {
-  for (const [p, f] of files.value) if (f.dirty && (!only || only.includes(p))) files.value.set(p, { ...f, dirty: false });
+  for (const [p, f] of files.value)
+    if (!only || only.includes(p)) {
+      if (f.kind === "md") cleanTexts.set(p, f.text ?? "");
+      if (f.dirty) files.value.set(p, { ...f, dirty: false });
+    }
   touch();
   scheduleSave();
 }
@@ -811,6 +876,7 @@ export function useWorkspace() {
     closeAll,
     confirmDiscard,
     flushSave,
+    writeIssued,
     staleTab,
     structure,
     /** For tests: whether saves use the short wait (no unload backup possible) */

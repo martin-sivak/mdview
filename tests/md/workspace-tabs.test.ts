@@ -340,3 +340,100 @@ describe("navigation is per tab", () => {
     expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("B edits");
   });
 });
+
+describe("round 8: an edit the unload backup cannot hold is saved at once", () => {
+  // 2.2 MB of new text: over the backup's limit, as a patch or whole
+  const paste = ("P".repeat(79) + "\n").repeat(27500);
+  const base = "# Doc\n" + "Line lorem ipsum dolor sit amet.\n".repeat(60000);
+  it("the IndexedDB write is issued before any timer runs, and writeIssued says when", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("big.md", base)], { replace: true });
+    await settle();
+    expect(a.writeIssued()).toBeNull();
+    a.updateText("big.md", paste + base);
+    const issued = a.writeIssued();
+    expect(issued).not.toBeNull();
+    // microtasks only: no timer has fired (a long render would hold them back)
+    await issued;
+    await Promise.resolve();
+    const stored = db.store.get("mdview.workspace.v1") as { files: { text: string }[] };
+    expect(stored.files[0]!.text).toBe(paste + base);
+    expect(a._saveMaxWait()).toBe(400);
+  });
+  it("keys typed while that save runs do not each start a full save", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("big.md", base)], { replace: true });
+    await settle();
+    db.hold = true;
+    a.updateText("big.md", paste + base);
+    await a.writeIssued();
+    expect(db.held.length).toBe(1);
+    a.updateText("big.md", "x" + paste + base);
+    a.updateText("big.md", "xy" + paste + base);
+    expect(a.writeIssued()).toBeNull();
+    expect(db.held.length).toBe(1);
+    db.held.shift()!();
+    db.hold = false;
+    await settle();
+    const stored = db.store.get("mdview.workspace.v1") as { files: { text: string }[] };
+    expect(stored.files[0]!.text).toBe("xy" + paste + base);
+  });
+  it("small edits still wait for the debounce", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("a.md", "hello")], { replace: true });
+    await settle();
+    a.updateText("a.md", "hello!");
+    expect(a.writeIssued()).toBeNull();
+    await vi.advanceTimersByTimeAsync(10);
+    expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("hello");
+    await settle();
+    expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("hello!");
+  });
+});
+
+describe("round 8: undoing back to the original clears 'edited'", () => {
+  it("byte-identical text is not edited; any other text is", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("crlf.md", "# T\r\n\r\nline\r\n")], { replace: true });
+    a.updateText("crlf.md", "# T\r\n\r\nline Z\r\n");
+    expect(a.files.value.get("crlf.md")!.dirty).toBe(true);
+    a.updateText("crlf.md", "# T\n\nline\n"); // same lines, other endings: still a change
+    expect(a.files.value.get("crlf.md")!.dirty).toBe(true);
+    a.updateText("crlf.md", "# T\r\n\r\nline\r\n");
+    expect(a.files.value.get("crlf.md")!.dirty).toBe(false);
+  });
+  it("after a download the downloaded text is the original; after a reload too", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("a.md", "one")], { replace: true });
+    a.updateText("a.md", "two");
+    a.markClean(["a.md"]);
+    a.updateText("a.md", "three");
+    expect(a.dirtyCount.value).toBe(1);
+    a.updateText("a.md", "two");
+    expect(a.dirtyCount.value).toBe(0);
+    await settle();
+    const b = await newTab();
+    b.updateText("a.md", "four");
+    b.updateText("a.md", "two");
+    expect(b.files.value.get("a.md")!.dirty).toBe(false);
+  });
+  it("a document undone to its original after the edit was saved is still backed up at unload", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("a.md", "original")], { replace: true });
+    await settle();
+    a.updateText("a.md", "edited");
+    await settle(); // the edit is stored
+    a.updateText("a.md", "original"); // undo: no longer edited
+    expect(a.files.value.get("a.md")!.dirty).toBe(false);
+    db.dropWrites = true;
+    a.flushSave();
+    db.dropWrites = false;
+    expect((await newTab()).files.value.get("a.md")!.text).toBe("original");
+  });
+});

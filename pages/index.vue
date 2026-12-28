@@ -446,15 +446,28 @@ watch(
 );
 // Switching files while editing: the preview shows the new file at once, and a
 // pending debounced update of the previous file's text must not land on it
+let editSeq = 0;
 watch(ws.current, () => {
   clearTimeout(renderTimer);
+  editSeq++;
   liveText.value = file.value?.text ?? "";
 });
 function onEdit(text: string) {
   if (!ws.current.value) return;
   ws.updateText(ws.current.value, text);
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(() => (liveText.value = text), 120);
+  const seq = ++editSeq;
+  const later = () => {
+    // a newer edit or another file since: that one schedules its own render
+    if (seq === editSeq) renderTimer = setTimeout(() => (liveText.value = text), 120);
+  };
+  // An edit the unload backup cannot hold (a multi-MB paste) is being saved at
+  // once; rendering a document that size can block the page for most of a
+  // second, so it waits until the write is handed to IndexedDB (or 1 s, if
+  // another tab holds the storage lock).
+  const issued = ws.writeIssued();
+  if (issued) Promise.race([issued, new Promise((r) => setTimeout(r, 1000))]).then(later);
+  else later();
 }
 watch(editing, (e) => {
   if (!e) liveText.value = file.value?.text ?? "";

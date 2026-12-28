@@ -3,6 +3,7 @@
 // Pasting or dropping an image stores it in the workspace and inserts a link.
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { EditorView } from "@codemirror/view";
+import { eolSupport, toEditorText } from "../utils/md/eol";
 
 const props = defineProps<{ path: string; text: string; dark: boolean }>();
 const emit = defineEmits<{ change: [text: string]; topLine: [line: number]; image: [file: File, insert: (md: string) => void] }>();
@@ -16,6 +17,10 @@ let themes: { light: import("@codemirror/state").Extension; dark: import("@codem
 // history) with the same extensions
 let makeState: ((doc: string) => import("@codemirror/state").EditorState) | null = null;
 let addToHistory: (typeof import("@codemirror/state").Transaction)["addToHistory"] | null = null;
+// Each state's line ending, fixed when it is made from the file's text (see utils/md/eol)
+let eol: ReturnType<typeof eolSupport> | null = null;
+/** A state's text with the file's own line endings */
+const textOf = (state: import("@codemirror/state").EditorState) => (eol ? eol.textOf(state) : state.doc.toString());
 // Each file's editor state (text, undo history, cursor) and scroll position,
 // so switching back to a file keeps its undo history and lands where you were
 const saved = new Map<string, { state: import("@codemirror/state").EditorState; top: number }>();
@@ -33,7 +38,7 @@ const HIGHLIGHT_LIMIT = 1_000_000;
 onMounted(async () => {
   const [
     { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection },
-    { EditorState, Compartment, Transaction },
+    { EditorState, Compartment, Transaction, Facet },
     { markdown, markdownLanguage },
     { languages },
     cmds,
@@ -62,6 +67,7 @@ onMounted(async () => {
   });
   themes = { light: [lang.syntaxHighlighting(lang.defaultHighlightStyle)], dark: oneDark };
   addToHistory = Transaction.addToHistory;
+  eol = eolSupport({ Facet });
   const extensions = [
     lineNumbers(),
     highlightActiveLine(),
@@ -74,7 +80,7 @@ onMounted(async () => {
     base,
     EditorView.updateListener.of((u) => {
       if (!u.docChanged) return;
-      lastEmitted = u.state.doc.toString();
+      lastEmitted = textOf(u.state);
       emit("change", lastEmitted);
     }),
     EditorView.domEventHandlers({
@@ -92,7 +98,7 @@ onMounted(async () => {
   makeState = (doc) =>
     EditorState.create({
       doc,
-      extensions: [extensions, doc.length <= HIGHLIGHT_LIMIT ? md : [], themeCompartment!.of(props.dark ? themes!.dark : themes!.light)],
+      extensions: [extensions, doc.length <= HIGHLIGHT_LIMIT ? md : [], themeCompartment!.of(props.dark ? themes!.dark : themes!.light), eol!.of(doc)],
     });
   shownPath = props.path;
   view.value = new EditorView({ state: makeState(props.text), parent: host.value! });
@@ -151,7 +157,7 @@ watch(
       const back = saved.get(path);
       // a kept state is only reused while the file still has the same text;
       // if it changed meanwhile (a task ticked, a file re-added) start afresh
-      if (back && back.state.doc.toString() === text) {
+      if (back && textOf(back.state) === text) {
         // the theme may have changed while the state was put away
         v.setState(back.state);
         if (themeCompartment && themes) v.dispatch({ effects: themeCompartment.reconfigure(props.dark ? themes.dark : themes.light) });
@@ -164,12 +170,18 @@ watch(
     }
     // our own keystroke coming back: nothing to do, and no 2.5 MB toString per key
     if (text === lastEmitted) return;
-    const cur = v.state.doc.toString();
-    if (cur === text) return;
+    if (textOf(v.state) === text) return;
     // Same file changed outside the editor (a task ticked in the preview).
     // Kept out of the undo history: undo should not reach past it into a
-    // state the preview no longer matches.
-    v.dispatch({ changes: diff(cur, text), annotations: addToHistory?.of(false) });
+    // state the preview no longer matches. Compared in CodeMirror's own "\n"
+    // form, where a line break is one position.
+    const change = diff(v.state.doc.toString(), toEditorText(text));
+    if (change.from === change.to && !change.insert) {
+      // only the line endings differ (the file was replaced with a converted copy): start afresh
+      v.setState(makeState(text));
+      return;
+    }
+    v.dispatch({ changes: change, annotations: addToHistory?.of(false) });
   },
 );
 watch(
