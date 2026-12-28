@@ -10,6 +10,7 @@ const q = ref("");
 const sel = ref(0);
 const input = ref<HTMLInputElement | null>(null);
 const dlg = ref<HTMLDialogElement | null>(null);
+const listId = useId();
 
 watch(
   () => props.open,
@@ -82,7 +83,12 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     sel.value = Math.max(sel.value - 1, 0);
     scrollSel();
-  } else if (e.key === "Enter") {
+  } else if (e.key === "Enter" && !e.isComposing) {
+    // Without this the same Enter, after the dialog closes and focus returns
+    // to the button or tree row that opened it, "clicks" that element too and
+    // undoes the jump (or reopens the palette).
+    e.preventDefault();
+    e.stopPropagation();
     const r = results.value[sel.value];
     if (r) choose(r);
   }
@@ -106,23 +112,38 @@ function choose(r: Hit) {
         class="h-12 flex-1 bg-transparent text-[15px] outline-none"
         placeholder="Search files and text"
         aria-label="Search files and text"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="results.length > 0"
+        :aria-controls="listId"
+        :aria-activedescendant="results.length ? `${listId}-${sel}` : undefined"
         @keydown="onKey"
       />
       <span class="kbd">esc</span>
     </div>
-    <ul class="scroll-thin max-h-[min(60vh,480px)] overflow-y-auto p-1.5" role="listbox">
-      <li v-for="(r, i) in results" :key="r.path + ':' + r.line + ':' + i" role="option" :aria-selected="i === sel">
-        <button type="button" class="hit" :class="{ sel: i === sel }" @click="choose(r)" @mousemove="sel = i">
-          <Icon :name="r.line === null ? 'md' : 'search'" :size="15" class="text-muted mt-0.5" />
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13.5px]">{{ r.line === null ? basename(r.path) : r.path }}<span v-if="r.line !== null" class="text-muted"> · line {{ r.line + 1 }}</span></span>
-            <span v-if="r.line === null" class="text-muted block truncate text-[12px]">{{ r.path }}</span>
-            <span v-else class="text-body block truncate text-[12.5px]">{{ r.before }}<mark>{{ r.match }}</mark>{{ r.after }}</span>
-          </span>
-        </button>
+    <!-- a combobox's options are the list items themselves (no buttons inside):
+         focus stays in the input and aria-activedescendant names the highlighted one -->
+    <ul :id="listId" class="scroll-thin max-h-[min(60vh,480px)] overflow-y-auto p-1.5" role="listbox" aria-label="Results">
+      <li
+        v-for="(r, i) in results"
+        :id="`${listId}-${i}`"
+        :key="r.path + ':' + r.line + ':' + i"
+        role="option"
+        class="hit"
+        :class="{ sel: i === sel }"
+        :aria-selected="i === sel"
+        @click="choose(r)"
+        @mousemove="sel = i"
+      >
+        <Icon :name="r.line === null ? 'md' : 'search'" :size="15" class="text-muted mt-0.5" />
+        <span class="min-w-0 flex-1">
+          <span class="block truncate text-[13.5px]">{{ r.line === null ? basename(r.path) : r.path }}<span v-if="r.line !== null" class="text-muted"> · line {{ r.line + 1 }}</span></span>
+          <span v-if="r.line === null" class="text-muted block truncate text-[12px]">{{ r.path }}</span>
+          <span v-else class="text-body block truncate text-[12.5px]">{{ r.before }}<mark>{{ r.match }}</mark>{{ r.after }}</span>
+        </span>
       </li>
-      <li v-if="results.length === 0" class="text-muted px-3 py-6 text-center text-[13px]">Nothing found</li>
     </ul>
+    <p v-if="results.length === 0" class="text-muted px-3 pb-6 pt-4 text-center text-[13px]" role="status">Nothing found</p>
   </dialog>
 </template>
 
@@ -132,6 +153,7 @@ function choose(r: Hit) {
   width: min(640px, calc(100vw - 32px));
 }
 .hit {
+  cursor: pointer;
   display: flex;
   width: 100%;
   gap: 10px;

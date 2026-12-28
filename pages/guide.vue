@@ -97,7 +97,15 @@ onMounted(async () => {
   await hydrateCode(el);
   await hydrateMath(el);
   await hydrateMermaid(el, dark.value);
-  if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+  if (location.hash) {
+    let id = location.hash.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // a malformed escape in a hand-typed address: use it as written
+    }
+    document.getElementById(id)?.scrollIntoView();
+  }
 });
 </script>
 

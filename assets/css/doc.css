@@ -612,6 +612,13 @@
 .md-doc tbody tr:nth-child(even) td {
   background: color-mix(in srgb, var(--md-code-bg) 45%, transparent);
 }
+/* the cell that stands in for columns cut from a very wide table */
+.md-doc .table-more {
+  color: var(--md-muted);
+  font-style: italic;
+  font-weight: 400;
+  white-space: nowrap;
+}
 
 /* ---- Media --------------------------------------------------------------- */
 .md-doc img {
@@ -752,6 +759,15 @@
     background: color-mix(in srgb, var(--md-accent) 18%, transparent);
   }
 }
+/* exported files do not get app.css: their own reduced-motion rule */
+@media (prefers-reduced-motion: reduce) {
+  .md-doc *,
+  .md-doc *::before,
+  .md-doc *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
 
 .md-doc .front-matter {
   margin: 0 0 1.6em;
@@ -810,7 +826,56 @@
 
 /* ---- Print --------------------------------------------------------------- */
 @media print {
-  .md-doc {
+  /* Paper is white whatever the screen theme: the dark tokens (pale ink,
+     translucent white lines and code backgrounds) wash out on it, so print
+     always uses the light values. They are literal here because the app's
+     --ink/--surface/... are dark too while the dark theme is on. */
+  .md-doc,
+  .dark .md-doc,
+  .md-doc.dark {
+    --md-ink: #111314;
+    --md-body: #3a3f42;
+    --md-muted: #5b6164;
+    --md-accent: #0a6e55;
+    --md-bg: #ffffff;
+    --md-line: rgba(17, 19, 20, 0.1);
+    --md-line-strong: rgba(17, 19, 20, 0.22);
+    --md-code-bg: rgba(17, 19, 20, 0.045);
+    --md-pre-bg: #f6f7f5;
+    --md-link-blue: #0969da;
+    --md-mark: #fff3a3;
+
+    --c-note: #0969da;
+    --c-abstract: #0e7490;
+    --c-info: #0369a1;
+    --c-todo: #2563eb;
+    --c-tip: #0a7d4f;
+    --c-important: #8250df;
+    --c-success: #1a7f37;
+    --c-question: #b45309;
+    --c-warning: #9a6700;
+    --c-caution: #cf222e;
+    --c-failure: #c2410c;
+    --c-danger: #cf222e;
+    --c-bug: #be123c;
+    --c-example: #6d28d9;
+    --c-quote: #57606a;
+
+    --hl-comment: #6a737d;
+    --hl-keyword: #cf222e;
+    --hl-string: #0a3069;
+    --hl-number: #0550ae;
+    --hl-title: #8250df;
+    --hl-type: #953800;
+    --hl-attr: #0550ae;
+    --hl-builtin: #953800;
+    --hl-meta: #57606a;
+    --hl-addition: #116329;
+    --hl-addition-bg: #dafbe1;
+    --hl-deletion: #82071e;
+    --hl-deletion-bg: #ffebe9;
+
+    color-scheme: light;
     max-width: none;
     font-size: 11pt;
     color: #000;

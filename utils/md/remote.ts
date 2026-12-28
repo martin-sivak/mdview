@@ -2,9 +2,19 @@
 // repository (or one folder of it). Everything is fetched by the browser; the
 // source must allow cross-origin requests (GitHub's raw and API hosts do).
 import { isImage, isMarkdown, normalize } from "./paths";
-import { makeFile, readZip, LIMITS, type WsFile } from "./vfs";
+import { makeFile, type WsFile } from "./vfs";
+import { readLinkZip } from "./linkZip";
 
-export const REMOTE_LIMITS = { files: 400, bytes: 80 * 1024 * 1024 };
+export const REMOTE_LIMITS = {
+  files: 400,
+  /** One Markdown document fetched from a link. Real documents are far smaller;
+   *  anything bigger is a mistake or an attempt to exhaust the tab's memory. */
+  doc: 10 * 1024 * 1024,
+  /** One image (or other file) from a link */
+  image: 20 * 1024 * 1024,
+  /** Everything one link brings in, uncompressed (and the most a zip download may be) */
+  total: 50 * 1024 * 1024,
+};
 
 export type RemoteTarget =
   | { kind: "github-tree"; owner: string; repo: string; ref?: string; path: string }
@@ -13,10 +23,23 @@ export type RemoteTarget =
 
 export function parseTarget(input: string): RemoteTarget {
   let s = input.trim();
-  if (!/^https?:\/\//i.test(s)) s = "https://" + s;
-  const u = new URL(s);
-  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only http(s) links can be opened");
-  const parts = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  if (!s) throw new Error("Enter a link to open");
+  // Check the scheme before adding one: prefixing "https://" to "ftp://x" or
+  // "javascript:…" turned them into odd hosts and confusing errors. A bare
+  // host ("github.com/owner/repo") gets https://; "host:port/…" counts as bare.
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(s)?.[1]?.toLowerCase();
+  const bareWithPort = scheme && /^[a-z0-9.-]+:\d+(\/|$)/i.test(s);
+  if (scheme && !bareWithPort && scheme !== "http" && scheme !== "https") throw new Error("Only http:// and https:// links can be opened");
+  if (!/^https?:\/\//i.test(s)) s = "https://" + s.replace(/^\/+/, "");
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error("That does not look like a link. Enter an address such as https://github.com/owner/repo");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only http:// and https:// links can be opened");
+  if (!u.hostname.includes(".") && u.hostname !== "localhost" && !u.hostname.startsWith("[")) throw new Error("That does not look like a link. Enter an address such as https://github.com/owner/repo");
+  const parts = u.pathname.split("/").filter(Boolean).map(safeDecode);
   if (u.hostname === "github.com" && parts.length >= 2) {
     const [owner, repo] = [parts[0]!, parts[1]!.replace(/\.git$/, "")];
     if (parts.length === 2) return { kind: "github-tree", owner, repo, path: "" };
@@ -53,7 +76,9 @@ async function get(url: string, f: Fetcher, init?: RequestInit): Promise<Respons
   let res: Response;
   try {
     res = await f(url, { credentials: "omit", referrerPolicy: "no-referrer", ...init });
-  } catch {
+  } catch (e) {
+    // a cancelled request is not a network problem: let the caller see it as such
+    if (init?.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
     throw new Error(`Could not fetch ${new URL(url).host}. The site may not allow other sites to read its files (CORS), or you are offline.`);
   }
   if (res.status === 403 && /api\.github\.com/.test(url) && res.headers.get("x-ratelimit-remaining") === "0") {
@@ -66,35 +91,97 @@ async function get(url: string, f: Fetcher, init?: RequestInit): Promise<Respons
   return res;
 }
 
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+const MB = 1048576;
+const tooLarge = (max: number) => new Error(`That file is larger than ${Math.round(max / MB)} MB`);
+
+/**
+ * Read a response body, stopping as soon as it passes `max` bytes. The whole
+ * body used to be buffered before the size check, so a huge (or endless,
+ * chunked) file crashed the tab. `pickMax` may lower or raise the cap once the
+ * first bytes are in (a zip is recognised by its signature). A declared
+ * Content-Length over the cap is refused before anything is read.
+ */
+export async function readCapped(res: Response, max: number, pickMax?: (head: Uint8Array) => number): Promise<Uint8Array> {
   const len = Number(res.headers.get("content-length"));
-  if (len && len > max) throw new Error(`The file is ${(len / 1048576).toFixed(0)} MB; the limit is ${(max / 1048576).toFixed(0)} MB`);
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.byteLength > max) throw new Error("The file is too large");
-  return buf;
+  const ceiling = pickMax ? Math.max(max, pickMax(new Uint8Array([0x50, 0x4b, 0x03, 0x04]))) : max;
+  if (len && len > ceiling) throw tooLarge(ceiling);
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const cap = pickMax ? pickMax(buf) : max;
+    if (buf.byteLength > cap) throw tooLarge(cap);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let cap = max;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (chunks.length === 0 && pickMax) cap = pickMax(value);
+      total += value.byteLength;
+      if (total > cap) throw tooLarge(cap);
+      chunks.push(value);
+    }
+  } catch (e) {
+    // stop the download; an abort from the caller's signal also ends up here
+    reader.cancel().catch(() => {});
+    throw e;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
 }
+
+const isZipHead = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03;
 
 function nameFromUrl(url: string): string {
   const p = new URL(url).pathname.split("/").filter(Boolean).pop() ?? "document.md";
-  return decodeURIComponent(p);
+  return safeDecode(p);
 }
 
-export async function loadRemote(input: string, f: Fetcher = fetch, onProgress?: (done: number, total: number) => void): Promise<RemoteResult> {
+/** A malformed %-escape in a pasted link is kept as written rather than thrown */
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+export async function loadRemote(
+  input: string,
+  base: Fetcher = fetch,
+  onProgress?: (done: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<RemoteResult> {
   const t = parseTarget(input);
+  // every request shares the caller's signal, so closing the dialog stops the
+  // whole download (a repository can be hundreds of requests)
+  const f: Fetcher = signal ? (url, init) => base(url, { ...init, signal }) : base;
   if (t.kind === "github-file") {
     const res = await get(t.raw, f);
-    const bytes = await readCapped(res, LIMITS.file);
+    const bytes = await readCapped(res, REMOTE_LIMITS.doc);
     const name = t.path.split("/").pop()!;
     const file = makeFile(isMarkdown(name) ? name : name + ".md", bytes);
     return { files: [file], entry: file.path, baseUrl: t.raw, label: `${t.owner}/${t.repo}: ${t.path}`, skipped: [] };
   }
   if (t.kind === "url") {
     const res = await get(t.url, f);
-    const bytes = await readCapped(res, LIMITS.zipTotal);
     const type = res.headers.get("content-type") ?? "";
-    const isZip = /zip/.test(type) || /\.zip$/i.test(new URL(t.url).pathname) || (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03);
+    const saysZip = /zip/.test(type) || /\.zip$/i.test(new URL(t.url).pathname);
+    // a zip keeps the zip limit; anything else is one document, capped at 10 MB
+    const bytes = await readCapped(res, REMOTE_LIMITS.doc, (head) => (saysZip || isZipHead(head) ? REMOTE_LIMITS.total : REMOTE_LIMITS.doc));
+    const isZip = saysZip || isZipHead(bytes);
     if (isZip) {
-      const { files, skipped } = await readZip(bytes);
+      // link zips get the link limits, checked entry by entry (see linkZip.ts)
+      const { files, skipped } = readLinkZip(bytes, REMOTE_LIMITS);
+      if (files.length === 0) throw new Error(skipped.length ? `Nothing in that zip could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}` : "That zip is empty");
       return { files, label: nameFromUrl(t.url), skipped };
     }
     if (/text\/html/.test(type) && !isMarkdown(nameFromUrl(t.url))) {
@@ -125,9 +212,19 @@ export async function loadRemote(input: string, f: Fetcher = fetch, onProgress?:
   wanted.sort((a, b) => Number(isImage(a.path)) - Number(isImage(b.path)));
   const picked: typeof wanted = [];
   let bytes = 0;
+  const capOf = (path: string) => (isMarkdown(path) ? REMOTE_LIMITS.doc : REMOTE_LIMITS.image);
+  const name = (path: string) => path.slice(prefix.length);
   for (const e of wanted) {
-    if (picked.length >= REMOTE_LIMITS.files || bytes + (e.size ?? 0) > REMOTE_LIMITS.bytes) {
-      skipped.push(e.path);
+    if ((e.size ?? 0) > capOf(e.path)) {
+      skipped.push(`${name(e.path)} (larger than ${Math.round(capOf(e.path) / MB)} MB)`);
+      continue;
+    }
+    if (picked.length >= REMOTE_LIMITS.files) {
+      skipped.push(`${name(e.path)} (more than ${REMOTE_LIMITS.files} files)`);
+      continue;
+    }
+    if (bytes + (e.size ?? 0) > REMOTE_LIMITS.total) {
+      skipped.push(`${name(e.path)} (the files from one link may total ${Math.round(REMOTE_LIMITS.total / MB)} MB)`);
       continue;
     }
     bytes += e.size ?? 0;
@@ -139,15 +236,50 @@ export async function loadRemote(input: string, f: Fetcher = fetch, onProgress?:
   const queue = [...picked];
   const worker = async () => {
     for (let e = queue.shift(); e; e = queue.shift()) {
+      if (signal?.aborted) return;
       try {
         const res = await get(rawUrl(t.owner, t.repo, ref!, e.path), f);
-        files.push(makeFile(e.path.slice(prefix.length), await readCapped(res, LIMITS.file)));
-      } catch {
-        skipped.push(e.path);
+        // the listed size is checked above; this holds even if the file changed since
+        files.push(makeFile(name(e.path), await readCapped(res, capOf(e.path))));
+      } catch (err) {
+        skipped.push(`${name(e.path)} (${/larger than/.test((err as Error)?.message) ? `larger than ${Math.round(capOf(e.path) / MB)} MB` : "could not be fetched"})`);
       }
       onProgress?.(++done, picked.length);
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
+  signal?.throwIfAborted();
+  if (!files.some((f) => f.kind === "md")) throw new Error(`None of the Markdown files there could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}`);
   return { files, label: `${t.owner}/${t.repo}${t.path ? "/" + t.path : ""}`, skipped };
+}
+
+// Control characters, and the invisible marks that reorder or hide text
+// (bidi overrides, zero-width characters), let a crafted name or ?url= value
+// rewrite what a confirm() or toast appears to say
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g;
+
+/** A file name or other untrusted text, made safe to show in a message */
+export function displayText(s: string, max = 80): string {
+  const t = s.replace(INVISIBLE, " ").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+}
+
+/** How a link is named in a message: host and path from the parsed URL, never the raw input */
+export function displayUrl(input: string, max = 80): string {
+  let u: URL;
+  try {
+    const t = parseTarget(input);
+    u = new URL(t.kind === "url" ? t.url : `https://github.com/${t.owner}/${t.repo}${t.path ? "/" + t.path : ""}`);
+  } catch {
+    return "this link";
+  }
+  // The end of the host is the part that says who runs the site, so a long
+  // host is shortened from the left ("…aaaa.evil.example") and only the path
+  // from the right; "raw.githubusercontent.com.aaaa…" hid the real domain.
+  const hostMax = Math.min(60, max - 10);
+  let host = displayText(u.host, Infinity);
+  if (host.length > hostMax) host = "…" + host.slice(host.length - hostMax + 1);
+  // left percent-encoded: decoded, a path with spaces could read as a sentence
+  const path = u.pathname === "/" ? "" : u.pathname;
+  return host + displayText(path, Math.max(10, max - host.length));
 }

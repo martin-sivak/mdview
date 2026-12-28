@@ -2,6 +2,7 @@
 // Quick tour: a spotlight walks through the main controls ([data-tour] targets).
 // Steps whose target is not on screen (e.g. on a phone) show as a centred card.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { lsSet } from "~/utils/md/storage";
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -67,22 +68,42 @@ function go(d: number) {
   i.value = n;
 }
 function finish() {
-  localStorage.setItem("mdview.tour.done", "1");
+  lsSet("mdview.tour.done", "1");
   emit("close");
 }
 function onKey(e: KeyboardEvent) {
   if (!props.open) return;
-  if (e.key === "ArrowRight" || e.key === "Enter") {
+  const onButton = document.activeElement instanceof HTMLButtonElement && card.value?.contains(document.activeElement);
+  if (e.key === "Tab") {
+    // aria-modal promises the rest of the page is out of reach: keep Tab
+    // cycling through the card's buttons
+    e.preventDefault();
+    const items = Array.from(card.value?.querySelectorAll<HTMLElement>("button") ?? []);
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = at < 0 ? (e.shiftKey ? items.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+    items[next]!.focus();
+  } else if (e.key === "ArrowRight" || (e.key === "Enter" && !onButton)) {
+    // Enter on Skip or Back must do what that button says, not "Next"
     e.preventDefault();
     go(1);
   } else if (e.key === "ArrowLeft") go(-1);
-  else if (e.key === "Escape") finish();
+  else if (e.key === "Escape") {
+    // the tour's own Esc: the drawer or Settings beneath stay as they are
+    e.preventDefault();
+    e.stopPropagation();
+    finish();
+  }
 }
+
+// focus goes back where it was when the tour started
+let returnTo: HTMLElement | null = null;
 
 watch(
   () => props.open,
   async (o) => {
     if (o) {
+      returnTo = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
       i.value = 0;
       window.addEventListener("keydown", onKey, true);
       window.addEventListener("resize", measure);
@@ -92,6 +113,10 @@ watch(
     } else {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", measure);
+      const el = returnTo;
+      returnTo = null;
+      await nextTick();
+      if (el?.isConnected && el.offsetParent !== null) el.focus();
     }
   },
 );
@@ -112,6 +137,8 @@ onBeforeUnmount(() => {
     <div ref="card" class="tour-card" :style="cardStyle" tabindex="-1">
       <p class="mono text-muted text-[11.5px]">{{ i + 1 }} / {{ STEPS.length }}</p>
       <h2 class="mt-1 text-[16px] font-medium">{{ step.title }}</h2>
+      <!-- read out each step as it changes; focus stays on the buttons so Next can be pressed again -->
+      <p class="sr-only" aria-live="polite" aria-atomic="true">Step {{ i + 1 }} of {{ STEPS.length }}: {{ step.title }}. {{ step.body }}</p>
       <p class="text-body mt-1.5 text-[13.5px] leading-relaxed">{{ step.body }}</p>
       <div class="mt-4 flex items-center gap-2">
         <button type="button" class="ul text-muted text-[12.5px]" @click="finish">Skip tour</button>
@@ -143,5 +170,12 @@ onBeforeUnmount(() => {
     top 0.25s ease,
     left 0.25s ease;
   outline: none;
+}
+/* the spotlight and card glide between targets; not for people who asked for less motion */
+@media (prefers-reduced-motion: reduce) {
+  .spot,
+  .tour-card {
+    transition: none;
+  }
 }
 </style>

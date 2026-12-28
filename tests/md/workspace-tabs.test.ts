@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+// Two tabs share one stored workspace: a revision check keeps a tab from
+// overwriting newer work, unload backups survive a dropped IndexedDB write,
+// the save debounce has a ceiling, and case-only name clashes are kept apart.
+// Each "tab" is a fresh import of the composable over the same mocked IndexedDB.
+import { afterEach, describe, expect, it, vi } from "vitest";
+const db = vi.hoisted(() => ({ store: new Map<string, unknown>(), dropWrites: false, hold: false, held: [] as (() => void)[], failRead: false }));
+vi.mock("idb-keyval", () => ({
+  get: async (k: string) => structuredClone(db.store.get(k)),
+  getMany: async (ks: string[]) => {
+    if (db.failRead) throw Object.assign(new Error("Failed to read large IndexedDB value"), { name: "UnknownError" });
+    return ks.map((k) => structuredClone(db.store.get(k)));
+  },
+  set: async (k: string, v: unknown) => void (db.dropWrites || db.store.set(k, v)),
+  // a write the browser drops at unload never completes
+  setMany: (es: [string, unknown][]) => {
+    if (db.dropWrites) return new Promise(() => {});
+    const write = () => es.forEach(([k, v]) => db.store.set(k, v));
+    // a slow write: lands when the test releases it
+    if (db.hold) return new Promise<void>((res) => db.held.push(() => (write(), res())));
+    return Promise.resolve(write());
+  },
+  del: async (k: string) => void db.store.delete(k),
+}));
+(URL as unknown as { createObjectURL: () => string }).createObjectURL = () => "blob:t";
+(URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = () => {};
+
+type Ws = ReturnType<typeof import("../../composables/useWorkspace").useWorkspace>;
+async function newTab(): Promise<Ws> {
+  vi.resetModules();
+  const m = await import("../../composables/useWorkspace");
+  const ws = m.useWorkspace();
+  await ws.restore();
+  return ws;
+}
+const settle = async (ms = 450) => {
+  await vi.advanceTimersByTimeAsync(ms);
+};
+const md = (path: string, text: string) => ({ path, kind: "md" as const, text, size: text.length });
+
+afterEach(() => {
+  vi.useRealTimers();
+  db.store.clear();
+  db.dropWrites = false;
+  db.hold = false;
+  db.held = [];
+  db.failRead = false;
+  localStorage.clear();
+});
+
+describe("two tabs", () => {
+  it("a tab that loaded an older revision does not overwrite a newer one", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "v1"), md("b.md", "b")], { replace: true });
+    await settle();
+    const b = await newTab();
+    expect(b.files.value.get("README.md")!.text).toBe("v1");
+    // tab A edits and saves (B's module is a separate instance: no shared refs)
+    a.updateText("README.md", "edited in A");
+    await settle();
+    // tab B clicks another file: before, this wrote B's old copy over A's edit
+    b.current.value = "b.md";
+    await settle();
+    expect(b.staleTab.value).toBe(true);
+    const stored = db.store.get("mdview.workspace.v1") as { files: { path: string; text: string }[] };
+    expect(stored.files.find((f) => f.path === "README.md")!.text).toBe("edited in A");
+    // and a stale tab's close only forgets its own copy
+    await b.closeAll();
+    expect(db.store.has("mdview.workspace.v1")).toBe(true);
+    // A carries on saving normally
+    a.updateText("README.md", "again");
+    await settle();
+    expect(a.staleTab.value).toBe(false);
+  });
+});
+
+describe("saving", () => {
+  it("steady typing still saves within 1.5 s", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "")], { replace: true });
+    await settle();
+    for (let i = 1; i <= 20; i++) {
+      a.updateText("README.md", "x".repeat(i));
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const stored = db.store.get("mdview.workspace.v1") as { files: { text: string }[] };
+    expect(stored.files[0]!.text.length).toBeGreaterThanOrEqual(14);
+  });
+  it("edits backed up at unload are restored when the IndexedDB write was dropped", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "saved")], { replace: true });
+    await settle();
+    a.updateText("README.md", "typed just before closing");
+    db.dropWrites = true; // the browser drops the write started during unload
+    a.flushSave();
+    await settle();
+    expect(localStorage.getItem("mdview.unsaved.v1")).toContain("typed just before closing");
+    db.dropWrites = false;
+    const reopened = await newTab();
+    expect(reopened.files.value.get("README.md")!.text).toBe("typed just before closing");
+    expect(reopened.files.value.get("README.md")!.dirty).toBe(true);
+    // merged edits are saved properly, and the backup goes
+    await settle();
+    expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("typed just before closing");
+    expect(localStorage.getItem("mdview.unsaved.v1")).toBeNull();
+  });
+  it("a backup overtaken by another tab's save is ignored, and a stale tab writes none", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "base")], { replace: true });
+    await settle();
+    const b = await newTab();
+    a.updateText("README.md", "A, unsaved");
+    db.dropWrites = true;
+    a.flushSave();
+    await settle();
+    db.dropWrites = false;
+    b.updateText("README.md", "B, saved later");
+    await settle();
+    const reopened = await newTab();
+    expect(reopened.files.value.get("README.md")!.text).toBe("B, saved later");
+    // B's save made A stale: A no longer writes backups either
+    a.updateText("README.md", "A again");
+    localStorage.clear();
+    a.flushSave();
+    // (A may or may not have learned it is stale by broadcast; its next save attempt tells it)
+    await settle();
+    a.updateText("README.md", "A once more");
+    a.flushSave();
+    expect(a.staleTab.value).toBe(true);
+    expect(localStorage.getItem("mdview.unsaved.v1")).toBeNull();
+  });
+});
+
+describe("an older save finishing after the backup", () => {
+  it("does not clear the backup of newer edits", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "base")], { replace: true });
+    await settle();
+    db.hold = true;
+    a.updateText("README.md", "first");
+    await settle(); // save of "first" starts and is slow
+    expect(db.held).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(5);
+    a.updateText("README.md", "second, typed just before closing");
+    db.hold = false;
+    db.dropWrites = true; // the save started at unload is dropped
+    a.flushSave();
+    db.held[0]!(); // the older save lands after the backup was written
+    await vi.advanceTimersByTimeAsync(0);
+    expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("first");
+    expect(localStorage.getItem("mdview.unsaved.v1")).toContain("second");
+    db.dropWrites = false;
+    const reopened = await newTab();
+    expect(reopened.files.value.get("README.md")!.text).toBe("second, typed just before closing");
+  });
+});
+
+describe("big documents", () => {
+  it("edits too big for a full backup are backed up as a patch and restored", async () => {
+    vi.useFakeTimers();
+    const big = "# Big\n" + "Line lorem ipsum dolor sit amet.\n".repeat(80000);
+    const a = await newTab();
+    await a.addFiles([md("big.md", big)], { replace: true });
+    await settle();
+    a.updateText("big.md", "Typed at the end " + big);
+    db.dropWrites = true;
+    a.flushSave();
+    const raw = localStorage.getItem("mdview.unsaved.v1")!;
+    expect(raw.length).toBeLessThan(2000);
+    db.dropWrites = false;
+    const reopened = await newTab();
+    expect(reopened.files.value.get("big.md")!.text).toBe("Typed at the end " + big);
+  });
+});
+
+describe("big documents, round 6", () => {
+  const big = "# Big\n" + Array.from({ length: 70000 }, (_, i) => `Line ${i} lorem ipsum dolor sit amet.`).join("\n");
+  it("typing at both ends, then an immediate reload, keeps all of it", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("big.md", big)], { replace: true });
+    await settle();
+    a.updateText("big.md", "A1" + big + "Z9");
+    db.dropWrites = true;
+    a.flushSave();
+    expect(localStorage.getItem("mdview.unsaved.v1")!.length).toBeLessThan(2000);
+    db.dropWrites = false;
+    expect((await newTab()).files.value.get("big.md")!.text).toBe("A1" + big + "Z9");
+  });
+  it("500 scattered edits, then an immediate reload, keep all of them", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("big.md", big)], { replace: true });
+    await settle();
+    const lines = big.split("\n");
+    for (let k = 0; k < 500; k++) lines[1 + Math.floor((k * (lines.length - 2)) / 500)] = "§" + lines[1 + Math.floor((k * (lines.length - 2)) / 500)];
+    const edited = lines.join("\n");
+    a.updateText("big.md", edited);
+    db.dropWrites = true;
+    a.flushSave();
+    expect(localStorage.getItem("mdview.unsaved.v1")!.length).toBeLessThan(40_000);
+    db.dropWrites = false;
+    expect((await newTab()).files.value.get("big.md")!.text).toBe(edited);
+  });
+  it("undoing back to the original after a save restores the original", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("big.md", big)], { replace: true });
+    await settle();
+    a.updateText("big.md", "EDIT " + big);
+    await settle(); // saved with the edit
+    a.updateText("big.md", big); // undo
+    db.dropWrites = true;
+    a.flushSave();
+    db.dropWrites = false;
+    expect((await newTab()).files.value.get("big.md")!.text).toBe(big);
+  });
+});
+
+describe("a stored workspace that cannot be reopened", () => {
+  it("a failed read says so, keeps the stored data, and saves again once other files are opened", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "big workspace")], { replace: true });
+    await settle();
+    const before = db.store.get("mdview.workspace.v1");
+    db.failRead = true;
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+    expect(b.storageError.value).toMatch(/could not be reopened/);
+    // nothing is written over it on its own (a later reload may manage to read it)
+    b.current.value = null;
+    await settle();
+    expect(db.store.get("mdview.workspace.v1")).toBe(before);
+    // the user opens files instead: those are saved, and the notice goes
+    await b.addFiles([md("new.md", "new")], { replace: true });
+    await settle();
+    expect((db.store.get("mdview.workspace.v1") as { files: { path: string }[] }).files[0]!.path).toBe("new.md");
+    expect(b.storageError.value).toBe("");
+  });
+  it("a document added without replacing (a paste) after a failed read is saved and restored", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "unreadable")], { replace: true });
+    await settle();
+    db.failRead = true;
+    const b = await newTab();
+    expect(b.storageError.value).toMatch(/could not be reopened/);
+    db.failRead = false;
+    await b.addFiles([{ ...md("Pasted.md", "pasted text"), dirty: true }], { label: "Pasted" });
+    await settle();
+    const c = await newTab();
+    expect([...c.files.value.keys()]).toEqual(["Pasted.md"]);
+    expect(c.files.value.get("Pasted.md")!.text).toBe("pasted text");
+  });
+  it("a write that never finished is reported on reopening", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "v1")], { replace: true });
+    await settle();
+    db.dropWrites = true; // e.g. the tab closed during a long write
+    await a.addFiles([md("huge.md", "v2")], { replace: true });
+    await settle();
+    db.dropWrites = false;
+    const b = await newTab();
+    expect(b.files.value.get("README.md")!.text).toBe("v1");
+    expect(b.storageError.value).toMatch(/not saved completely/);
+    // after a good save the marker is gone: the next tab opens quietly
+    b.updateText("README.md", "v3");
+    await settle();
+    expect((await newTab()).storageError.value).toBe("");
+  });
+});
+
+describe("case-only clashes", () => {
+  it("adds readme.md next to README.md as 'readme (2).md' and folders likewise", async () => {
+    const a = await newTab();
+    await a.addFiles([md("README.md", "1"), md("x/a.md", "a")], { replace: true });
+    const r = await a.addFiles([md("readme.md", "2"), md("X/A.md", "b")]);
+    expect(r && r.paths).toEqual(["readme (2).md", "X/A (2).md"]);
+    const zipped = await a.fromFileList([new File(["d"], "a.md")].map((f) => (Object.defineProperty(f, "webkitRelativePath", { value: "X/a.md" }), f)), { add: true });
+    expect(zipped.files[0]!.path).toBe("X (2)/a.md");
+  });
+});
+
+describe("navigation is per tab", () => {
+  it("switching documents in one tab never makes another stale", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "r"), md("b.md", "b"), md("c.md", "c")], { replace: true });
+    await settle();
+    const rev = () => (db.store.get("mdview.workspace.v1.rev") as { rev: number }).rev;
+    const before = rev();
+    // a fresh tab restoring, then navigating, writes no revision
+    const b = await newTab();
+    await settle();
+    expect(rev()).toBe(before);
+    for (const p of ["b.md", "c.md", "README.md", "b.md"]) {
+      b.open(p);
+      await settle();
+    }
+    expect(rev()).toBe(before);
+    expect(a.staleTab.value).toBe(false);
+    // the last shown document is remembered for the next fresh tab
+    expect(db.store.get("mdview.workspace.v1.current")).toBe("b.md");
+    // A's later edit still saves
+    a.updateText("README.md", "A edits");
+    await settle();
+    expect((db.store.get("mdview.workspace.v1") as { files: { path: string; text: string }[] }).files.find((f) => f.path === "README.md")!.text).toBe("A edits");
+    expect(a.staleTab.value).toBe(false);
+    // B (now behind) navigating writes nothing; B editing is refused and makes B stale, not A
+    b.open("c.md");
+    await settle();
+    b.updateText("c.md", "B edits");
+    await settle();
+    expect(b.staleTab.value).toBe(true);
+    expect(a.staleTab.value).toBe(false);
+  });
+  it("a content edit in one tab still makes the other stale", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles([md("README.md", "r")], { replace: true });
+    await settle();
+    const b = await newTab();
+    b.updateText("README.md", "B edits");
+    await settle();
+    a.updateText("README.md", "A edits");
+    await settle();
+    expect(a.staleTab.value).toBe(true);
+    expect((db.store.get("mdview.workspace.v1") as { files: { text: string }[] }).files[0]!.text).toBe("B edits");
+  });
+});

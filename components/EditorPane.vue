@@ -12,9 +12,26 @@ const view = shallowRef<EditorView | null>(null);
 const loading = ref(true);
 let themeCompartment: import("@codemirror/state").Compartment | null = null;
 let themes: { light: import("@codemirror/state").Extension; dark: import("@codemirror/state").Extension } | null = null;
+// Kept from onMounted so a file switch can build a fresh state (own undo
+// history) with the same extensions
+let makeState: ((doc: string) => import("@codemirror/state").EditorState) | null = null;
+let addToHistory: (typeof import("@codemirror/state").Transaction)["addToHistory"] | null = null;
+// Each file's editor state (text, undo history, cursor) and scroll position,
+// so switching back to a file keeps its undo history and lands where you were
+const saved = new Map<string, { state: import("@codemirror/state").EditorState; top: number }>();
+let shownPath = "";
+// The text this editor last reported: when it comes back as the prop, the
+// watcher below can skip turning the whole document into a string again
+let lastEmitted: string | null = null;
+/**
+ * Past this size the editor drops Markdown highlighting. Lezer re-parses a
+ * whole paragraph on every keystroke, and a 2.5 MB file without blank lines is
+ * one paragraph: typing cost over half a second per key.
+ */
+const HIGHLIGHT_LIMIT = 1_000_000;
 
 onMounted(async () => {
-  const [{ EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection }, { EditorState, Compartment }, { markdown, markdownLanguage }, { languages }, cmds, lang, search, { oneDark }] =
+  const [{ EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection }, { EditorState, Compartment, Transaction }, { markdown, markdownLanguage }, { languages }, cmds, lang, search, { oneDark }] =
     await Promise.all([
       import("@codemirror/view"),
       import("@codemirror/state"),
@@ -36,9 +53,8 @@ onMounted(async () => {
     "&.cm-focused": { outline: "none" },
   });
   themes = { light: [lang.syntaxHighlighting(lang.defaultHighlightStyle)], dark: oneDark };
-  const state = EditorState.create({
-    doc: props.text,
-    extensions: [
+  addToHistory = Transaction.addToHistory;
+  const extensions = [
       lineNumbers(),
       highlightActiveLine(),
       drawSelection(),
@@ -46,12 +62,12 @@ onMounted(async () => {
       lang.indentOnInput(),
       search.highlightSelectionMatches(),
       keymap.of([...cmds.defaultKeymap, ...cmds.historyKeymap, ...search.searchKeymap, cmds.indentWithTab]),
-      markdown({ base: markdownLanguage, codeLanguages: languages }),
       EditorView.lineWrapping,
       base,
-      themeCompartment.of(props.dark ? themes.dark : themes.light),
       EditorView.updateListener.of((u) => {
-        if (u.docChanged) emit("change", u.state.doc.toString());
+        if (!u.docChanged) return;
+        lastEmitted = u.state.doc.toString();
+        emit("change", lastEmitted);
       }),
       EditorView.domEventHandlers({
         scroll: (_e, v) => {
@@ -61,9 +77,14 @@ onMounted(async () => {
         paste: (e, v) => handleFiles(e.clipboardData?.files, v, e),
         drop: (e, v) => handleFiles(e.dataTransfer?.files, v, e),
       }),
-    ],
-  });
-  view.value = new EditorView({ state, parent: host.value! });
+    ];
+  // the theme is read when a state is made, so a file opened after a theme
+  // change gets the current one
+  const md = markdown({ base: markdownLanguage, codeLanguages: languages });
+  makeState = (doc) =>
+    EditorState.create({ doc, extensions: [extensions, doc.length <= HIGHLIGHT_LIMIT ? md : [], themeCompartment!.of(props.dark ? themes!.dark : themes!.light)] });
+  shownPath = props.path;
+  view.value = new EditorView({ state: makeState(props.text), parent: host.value! });
   loading.value = false;
   view.value.focus();
 });
@@ -73,22 +94,71 @@ function handleFiles(list: FileList | undefined, v: EditorView, e: Event): boole
   if (files.length === 0) return false;
   e.preventDefault();
   e.stopPropagation();
+  // a drop goes where it was dropped, a paste at the cursor
+  const dropped = e instanceof DragEvent ? v.posAtCoords({ x: e.clientX, y: e.clientY }) : null;
+  let at = dropped ?? v.state.selection.main.head;
+  const path = shownPath;
   for (const f of files) {
     emit("image", f, (md) => {
-      const pos = v.state.selection.main.head;
+      // the image is saved asynchronously: if another file is open by now the
+      // link is not inserted there (the image is still in the workspace)
+      if (shownPath !== path) return;
+      const pos = Math.min(at, v.state.doc.length);
       v.dispatch({ changes: { from: pos, insert: md }, selection: { anchor: pos + md.length } });
+      at = pos + md.length;
     });
   }
   return true;
 }
 
-// external changes (task toggles, another file) replace the content
+/** Smallest single change turning `a` into `b`, so the cursor and scroll survive */
+function diff(a: string, b: string) {
+  let from = 0;
+  const max = Math.min(a.length, b.length);
+  while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > from && endB > from && a.charCodeAt(endA - 1) === b.charCodeAt(endB - 1)) {
+    endA--;
+    endB--;
+  }
+  return { from, to: endA, insert: b.slice(from, endB) };
+}
+
 watch(
   () => [props.path, props.text] as const,
-  ([, text]) => {
+  ([path, text]) => {
     const v = view.value;
-    if (!v || v.state.doc.toString() === text) return;
-    v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
+    if (!v || !makeState) return;
+    if (path !== shownPath) {
+      // Another file: a fresh state with its own undo history. Dispatching the
+      // new text into the old state let ⌘Z bring back the previous file's text
+      // and save it over this one.
+      saved.set(shownPath, { state: v.state, top: v.scrollDOM.scrollTop });
+      shownPath = path;
+      lastEmitted = null;
+      const back = saved.get(path);
+      // a kept state is only reused while the file still has the same text;
+      // if it changed meanwhile (a task ticked, a file re-added) start afresh
+      if (back && back.state.doc.toString() === text) {
+        // the theme may have changed while the state was put away
+        v.setState(back.state);
+        if (themeCompartment && themes) v.dispatch({ effects: themeCompartment.reconfigure(props.dark ? themes.dark : themes.light) });
+        requestAnimationFrame(() => (v.scrollDOM.scrollTop = back.top));
+      } else {
+        v.setState(makeState(text));
+        v.scrollDOM.scrollTop = 0;
+      }
+      return;
+    }
+    // our own keystroke coming back: nothing to do, and no 2.5 MB toString per key
+    if (text === lastEmitted) return;
+    const cur = v.state.doc.toString();
+    if (cur === text) return;
+    // Same file changed outside the editor (a task ticked in the preview).
+    // Kept out of the undo history: undo should not reach past it into a
+    // state the preview no longer matches.
+    v.dispatch({ changes: diff(cur, text), annotations: addToHistory?.of(false) });
   },
 );
 watch(

@@ -42,7 +42,8 @@ Archive clutter (\`__MACOSX\`, \`.DS_Store\`, \`.git\`) is skipped.
 - **On this page**, on the right, lists the headings and highlights where you are.
 - **Search** (⌘K) finds files by name and text across every document.
 - **Images** next to the document load from the workspace; click one to see it
-  large. Remote images can be held back under **Settings → View → Privacy**.
+  large. Images from other websites are held back by default: click a
+  placeholder to load it, or turn them on under **Settings → View → Privacy**.
 - **Tasks**: tick a box and the source is updated (download it to keep the change).
 - **Next and previous document**: ⌥↓ and ⌥↑.
 
@@ -117,7 +118,7 @@ styles that could cover the page are removed.
 export const REFERENCE: { title: string; where: string; src: string }[] = [
   { title: "Emphasis", where: "All", src: "**bold**, *italic*, ~~struck~~, `code`" },
   { title: "Highlight, insert, sub/superscript", where: "Obsidian, MkDocs, Pandoc", src: "==marked==, ++inserted++, H~2~O, x^2^" },
-  { title: "Links", where: "All", src: "[relative](guide.md#install) · <https://example.org> · https://bare.example.org" },
+  { title: "Links", where: "All", src: "[in-page](#shortcuts) · <https://example.org> · https://www.example.org" },
   { title: "Wiki links and embeds", where: "Obsidian", src: "[[Page]] · [[Page#Section|label]]\n\n![[image.png|200]] · ![[Note#Heading]]" },
   { title: "Images", where: "All", src: "![Alt text](/guide-figure.svg \"Title\")\n\n<img src=\"/guide-figure.svg\" width=\"240\">" },
   { title: "Task list", where: "GitHub", src: "- [x] Done\n- [ ] To do" },
@@ -168,7 +169,8 @@ export const GUIDE_END = `## Exporting
   browser's own storage) so they are still there next time.
   **Open → Close all and forget** removes them.
 - Documents opened from a link are fetched by your browser directly from that
-  site. Images on other websites load from those sites unless you turn that off.
+  site. Images from other websites are held back by default; click a
+  placeholder to load it, or turn them on under **Settings → View → Privacy**.
 
 ## Limits
 
@@ -184,7 +186,7 @@ export const FAQ: [string, string][] = [
   ["Can I open a whole folder or a zip of Markdown files?", "Yes. Drop a folder or a .zip anywhere on the page, or use Open → Folder. Links between the documents and relative image paths keep working, and mdview opens the README first."],
   ["Which Markdown flavours does mdview support?", "GitHub Flavored Markdown (tables, task lists, alerts, footnotes, math, Mermaid), Obsidian (wiki links, embeds, callouts, tags, comments), Pandoc (fenced divs, attributes, definition lists, sub/superscript), MkDocs (admonitions, abbreviations) and strict CommonMark. Each feature can be switched on or off."],
   ["How do I view a GitHub repository's Markdown?", "Choose Open → Link and paste the repository, folder or file address from GitHub, or open mdview.martin-sivak.com/?url= followed by the address. Public repositories only."],
-  ["Does mdview render math and diagrams?", "Yes. LaTeX math between $ … $ or $$ … $$ (and \\( … \\), \\[ … \\] or ```math blocks) is rendered with KaTeX, and ```mermaid blocks become diagrams."],
+  ["Does mdview render math and diagrams?", "Yes. LaTeX math between $ … $ or $$ … $$ (or in ```math blocks, and between \\( … \\) and \\[ … \\] in the flavours that use them) is rendered with KaTeX, and ```mermaid blocks become diagrams."],
   ["What happens when an image is missing?", "mdview shows a slot with the file name the document expects. Drop the image on the slot, click it to choose a file, or paste an image, and it is stored under exactly that name."],
   ["How do I convert Markdown to PDF or HTML?", "Open the document and choose Export → Print or save as PDF, or Export → Standalone HTML for a single file with styles, images, math and diagrams embedded."],
   ["Can I change how the document looks?", "Yes. Settings → Style has presets (GitHub, Academic, Book, Compact, Typewriter) and lets you change the font, size, colour, spacing and borders of every element. Styles can be exported and imported as a file."],

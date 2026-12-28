@@ -1,10 +1,13 @@
 // The open files, the current document, and their persistence in IndexedDB.
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
-import { get as idbGet, set as idbSet, del as idbDel } from "idb-keyval";
+import { get as idbGet, getMany as idbGetMany, set as idbSet, setMany as idbSetMany, del as idbDel } from "idb-keyval";
 import { zipSync, strToU8 } from "fflate";
-import { basename, extname, isImage, isMarkdown, join, mimeOf, normalize } from "~/utils/md/paths";
-import { isJunk, kindOf, makeFile, pickEntry, readZip, sortPaths, LIMITS, type WsFile } from "~/utils/md/vfs";
-import { sanitizeSvg } from "~/utils/md/render";
+import { basename, clashKey, docHash, extname, isImage, isMarkdown, join, mimeOf, normalize } from "../utils/md/paths";
+import { decodeText, gunzipLimited, isJunk, kindOf, makeFile, pickEntry, readZip, singleTopFolder, sniff, sortPaths, topNames, uniquePath, LIMITS, type WsFile } from "../utils/md/vfs";
+import { sanitizeSvg } from "../utils/md/render";
+import { hasLocalStorage, lsGet, lsRemove, lsSet } from "../utils/md/storage";
+import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../utils/md/backup";
+import { displayText } from "../utils/md/remote";
 
 const files = shallowRef(new Map<string, WsFile>());
 const current = ref<string | null>(null);
@@ -13,76 +16,241 @@ const baseUrl = ref<string | undefined>(undefined);
 const restored = ref(false);
 const status = reactive({ busy: false, message: "" });
 const urls = new Map<string, string>();
+/**
+ * What the page may show for each image, by path: a raster image typed by its
+ * sniffed bytes, or a sanitised copy of an SVG. Only these ever get object
+ * URLs; the original bytes stay in WsFile.blob (for download and zip export)
+ * and are never navigable, so SVG or HTML under any name cannot run on this
+ * origin. Not persisted: restore() derives them again.
+ */
+const views = new Map<string, Blob>();
+/** Bumped by every change to the workspace, so a slow restore() can tell it was overtaken */
+let generation = 0;
 
 const IDB_KEY = "mdview.workspace.v1";
+/**
+ * The stored workspace's revision and the tab that wrote it, kept under its own
+ * key so a save can check it without reading every file back.
+ */
+const IDB_REV = "mdview.workspace.v1.rev";
+/**
+ * The document last shown, in any tab. Which document a tab shows is that
+ * tab's own business: it is written here, last writer wins, with no revision,
+ * so navigating never makes other tabs stale.
+ */
+const IDB_CUR = "mdview.workspace.v1.current";
+/** Synchronous last-moment copy of unsaved edits (see writeBackup) */
+const BACKUP_KEY = "mdview.unsaved.v1";
+const BACKUP_MAX = 2_000_000;
+/** Documents longer than this are backed up as patches against their stored text */
+const PATCH_FROM = 4096;
+
+interface RevMeta {
+  rev: number;
+  tab: string;
+}
+interface StoredWorkspace {
+  files: WsFile[];
+  current: string | null;
+  label: string;
+  baseUrl?: string;
+  savedAt?: number;
+  rev?: number;
+}
+interface Backup {
+  rev: number;
+  tab: string;
+  savedAt: number;
+  /** Full text, or for a big document the edit since its last stored text */
+  files: Record<string, string | TextPatch>;
+}
+
+/**
+ * Each document's text as last stored (saved or restored): the base the
+ * unload backup's patches are made against.
+ */
+const storedTexts = new Map<string, string>();
+/** When this tab last wrote the unload backup */
+let backupWrittenAt = 0;
+
+const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
+/** Revision of the stored workspace this tab last loaded or wrote */
+let knownRev = 0;
+/**
+ * Another tab saved a newer workspace: this tab no longer writes (it would
+ * overwrite that tab's work) and the page asks the user to reload.
+ */
+const staleTab = ref(false);
+/** The running restore(); user actions that change the workspace wait for it */
+let restoring: Promise<void> | null = null;
+/** The current document as last stored: restoring it must not count as a change (that save made other tabs stale) */
+let storedCurrent: string | null = null;
+/** `generation` as of the last stored (or restored) content; equal means only the current document changed */
+let contentGen = 0;
+
+/** Lookup by clashKey, so "README.md" and "readme.md" (or "ß.md" and "SS.md") clash as on macOS and Windows disks */
+function ciSet(paths: Iterable<string>): Set<string> {
+  const s = new Set<string>();
+  for (const p of paths) s.add(clashKey(p));
+  return s;
+}
+
+/**
+ * Bumped when files are added or removed (not when a text is edited): what the
+ * rendered page depends on besides its own text. Re-wiring a 2.5 MB document's
+ * links on every keystroke was part of what made typing slow.
+ */
+const structure = ref(0);
 
 function touch() {
+  generation++;
+  // after an unreadable restore the workspace started empty: any content now
+  // (opened, pasted, an image) is the user continuing in its place, and is saved over it
+  readFailed = false;
   triggerRef(files);
 }
 
 function revokeAll() {
   for (const u of urls.values()) URL.revokeObjectURL(u);
   urls.clear();
+  views.clear();
 }
 
-/** Blob URL of an image (SVGs are sanitised first so opening one cannot run script) */
+function forget(path: string) {
+  const u = urls.get(path);
+  if (u) URL.revokeObjectURL(u);
+  urls.delete(path);
+  views.delete(path);
+}
+
+/** Blob URL of an image's display copy (see `views`); never of the original bytes. */
 function urlFor(path: string): string | undefined {
-  const f = files.value.get(path);
-  if (!f?.blob) return undefined;
+  if (!files.value.get(path)?.blob) return undefined;
+  const blob = views.get(path);
+  if (!blob) return undefined;
   let u = urls.get(path);
   if (!u) {
-    u = URL.createObjectURL(f.blob);
+    u = URL.createObjectURL(blob);
     urls.set(path, u);
   }
   return u;
 }
 
-async function prepare(f: WsFile): Promise<WsFile> {
-  if (f.blob && extname(f.path) === "svg") {
-    const clean = sanitizeSvg(await f.blob.text());
-    return { ...f, blob: new Blob([clean], { type: "image/svg+xml" }) };
+/**
+ * What an image file may be shown as, decided by its bytes, not its name or
+ * reported type: raster images get their sniffed (inert) image type; SVG, by
+ * sniffing or by name, and gzipped .svgz get a sanitised copy; anything else
+ * (HTML saved as x.png, say) is not shown at all.
+ */
+async function displayCopy(f: WsFile): Promise<Blob | undefined> {
+  if (!f.blob || f.kind !== "image") return undefined;
+  try {
+    const s = sniff(new Uint8Array(await f.blob.slice(0, 512).arrayBuffer()));
+    if (s.kind === "raster") return f.blob.slice(0, f.blob.size, s.mime);
+    let text: string | undefined;
+    if (s.kind === "gzip") {
+      const raw = gunzipLimited(new Uint8Array(await f.blob.arrayBuffer()));
+      if (raw) text = decodeText(raw);
+    } else if (s.kind === "svg" || ["svg", "svgz"].includes(extname(f.path)) || f.blob.type === "image/svg+xml") {
+      text = decodeText(new Uint8Array(await f.blob.arrayBuffer()));
+    }
+    return text === undefined ? undefined : new Blob([sanitizeSvg(text)], { type: "image/svg+xml" });
+  } catch {
+    return undefined;
   }
-  return f;
 }
 
-async function addFiles(list: WsFile[], opts: { replace?: boolean; label?: string; open?: string; baseUrl?: string } = {}) {
-  const prepared = await Promise.all(list.filter((f) => !isJunk(f.path)).map(prepare));
+/** Stored originals are typed by their path, never by what the browser or a drop claimed */
+function typedByPath(f: WsFile): WsFile {
+  if (!f.blob || f.kind === "md") return f;
+  const type = f.kind === "image" ? mimeOf(f.path) : "application/octet-stream";
+  return f.blob.type === type ? f : { ...f, blob: f.blob.slice(0, f.blob.size, type) };
+}
+
+/** Edited files not yet downloaded would be lost: ask first. True to go ahead. */
+function confirmDiscard(action = "Open the new files anyway? Your edits will be lost."): boolean {
+  const n = [...files.value.values()].filter((f) => f.dirty).length;
+  if (!n || typeof confirm !== "function") return true;
+  return confirm(`${n} edited file${n === 1 ? " has" : "s have"} not been downloaded. ${action}`);
+}
+
+export interface AddResult {
+  /** Paths the files were stored under (differs from the input when renamed) */
+  paths: string[];
+  /** Files added under a new name because the path was already taken */
+  renamed: number;
+}
+
+/**
+ * Put files into the workspace. `replace` swaps the whole workspace and asks
+ * first when edits would be lost (false when the user cancels). Otherwise an
+ * existing file is never overwritten: a clashing file is added as "name (2).md".
+ */
+async function addFiles(
+  list: WsFile[],
+  opts: { replace?: boolean; label?: string; open?: string; baseUrl?: string; confirmed?: boolean } = {},
+): Promise<AddResult | false> {
+  // opened while the stored workspace is still loading: wait, then ask about its edits as usual
+  if (restoring) await restoring;
+  const incoming = list.map((f) => typedByPath({ ...f, path: normalize(f.path) })).filter((f) => f.path && !isJunk(f.path));
+  const shown = await Promise.all(incoming.map(displayCopy));
+  if (opts.replace && !opts.confirmed && !confirmDiscard()) return false;
   if (opts.replace) {
     revokeAll();
     files.value = new Map();
     baseUrl.value = undefined;
   }
-  for (const f of prepared) {
-    const old = urls.get(f.path);
-    if (old) {
-      URL.revokeObjectURL(old);
-      urls.delete(f.path);
-    }
-    files.value.set(f.path, f);
-  }
+  const result: AddResult = { paths: [], renamed: 0 };
+  const taken = ciSet(files.value.keys());
+  incoming.forEach((f, i) => {
+    // the incoming name keeps its case; a case-only clash still gets " (2)"
+    const path = uniquePath(f.path, (p) => taken.has(clashKey(p)));
+    taken.add(clashKey(path));
+    if (path !== f.path) result.renamed++;
+    forget(path);
+    files.value.set(path, path === f.path ? f : { ...f, path });
+    const v = shown[i];
+    if (v) views.set(path, v);
+    result.paths.push(path);
+  });
   if (opts.baseUrl !== undefined) baseUrl.value = opts.baseUrl;
   if (opts.label !== undefined) label.value = opts.label;
   touch();
-  const target = opts.open ?? (opts.replace || !current.value ? pickEntry(prepared.map((f) => f.path)) : undefined);
+  structure.value++;
+  const target = opts.open ?? (opts.replace || !current.value ? pickEntry(result.paths) : undefined);
   if (target) open(target);
   scheduleSave();
+  return result;
 }
 
 function open(path: string, hash = "") {
   if (!files.value.has(path)) return;
   current.value = path;
-  const h = `#/${encodeURI(path)}${hash ? "#" + encodeURIComponent(hash) : ""}`;
+  const h = docHash(path, hash);
   if (location.hash !== h) history.pushState(null, "", h);
 }
 
-function removeFile(path: string) {
-  const u = urls.get(path);
-  if (u) URL.revokeObjectURL(u);
-  urls.delete(path);
+/** Remove one file; asks first if it has edits not yet downloaded. False when cancelled. */
+function removeFile(path: string): boolean {
+  const f = files.value.get(path);
+  if (f?.dirty && typeof confirm === "function" && !confirm(`${displayText(basename(path))} has edits that have not been downloaded. Remove it anyway?`)) return false;
+  forget(path);
   files.value.delete(path);
   touch();
-  if (current.value === path) current.value = pickEntry([...files.value.keys()]) ?? null;
+  structure.value++;
+  if (current.value === path) {
+    // the address bar follows the document now shown, so a reload does not point at the removed file
+    const next = pickEntry([...files.value.keys()]);
+    if (next) {
+      current.value = next;
+      history.replaceState(null, "", docHash(next));
+    } else {
+      current.value = null;
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  }
   scheduleSave();
+  return true;
 }
 
 function updateText(path: string, text: string) {
@@ -94,45 +262,110 @@ function updateText(path: string, text: string) {
 }
 
 async function closeAll() {
+  generation++;
+  structure.value++;
+  cancelSave();
+  storedTexts.clear();
   revokeAll();
   files.value = new Map();
   current.value = null;
   label.value = "";
   baseUrl.value = undefined;
   history.replaceState(null, "", location.pathname);
-  await idbDel(IDB_KEY).catch(() => {});
+  clearBackup();
+  // a stale tab only forgets its own copy: the stored workspace belongs to the newer tab
+  if (staleTab.value) return;
+  await withLock(async () => {
+    const meta = (await idbGet(IDB_REV)) as RevMeta | undefined;
+    if ((meta?.rev ?? 0) > knownRev) return markStale();
+    const rev = Math.max(meta?.rev ?? 0, knownRev) + 1;
+    await idbDel(IDB_KEY);
+    await idbSetMany([[IDB_REV, { rev, tab: TAB } satisfies RevMeta]]);
+    knownRev = rev;
+    announce(rev);
+  }).catch(() => {});
 }
 
 // ------------------------------------------------------------ reading input --
 
-async function fromFileList(list: File[], prefix = ""): Promise<{ files: WsFile[]; skipped: string[] }> {
+export interface ReadResult {
+  files: WsFile[];
+  skipped: string[];
+  /** Entries left out; can exceed skipped.length ("51 entries beyond …" is one line) */
+  skippedCount: number;
+  /** Name for the workspace: the folder, the zip or the single file opened */
+  label: string;
+  /** Added folders or zips placed under a new name ("docs (2)") because the name was taken */
+  renamedFolders: number;
+}
+
+const relPath = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+
+/**
+ * Read picked or dropped files (a folder arrives as files whose
+ * webkitRelativePath starts with the folder name, from the picker and from a
+ * drop alike).
+ * - replace: a single top folder or a single zip becomes the workspace root.
+ * - add: a folder or zip keeps its name as a top folder (renamed "name (2)" if
+ *   that name is taken), so it never lands on top of the open files.
+ */
+async function fromFileList(list: File[], opts: { add?: boolean } = {}): Promise<ReadResult> {
+  const add = !!opts.add;
   const out: WsFile[] = [];
   const skipped: string[] = [];
-  for (const file of list) {
-    const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    const path = normalize(prefix + rel);
-    if (isJunk(path)) continue;
+  let skippedCount = 0;
+  const rels = list.map((f) => normalize(relPath(f)));
+  const top = singleTopFolder(rels.filter((p) => p && !isJunk(p)));
+  // names already used at the top of the workspace (add mode) or by this batch
+  // compared lower-cased: "Docs" lands on top of "docs" on macOS and Windows
+  const taken = add ? ciSet(topNames(files.value.keys())) : new Set<string>();
+  const renameTop = new Map<string, string>();
+  const placeTop = (name: string) => {
+    let r = renameTop.get(name);
+    if (r === undefined) {
+      r = uniquePath(name, (p) => taken.has(clashKey(p)), { folder: true });
+      taken.add(clashKey(r));
+      renameTop.set(name, r);
+    }
+    return r;
+  };
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i]!;
+    let path = rels[i]!;
+    if (!path || isJunk(path)) continue;
+    if (top && !add) path = path.slice(top.length + 1);
+    else if (add && path.includes("/")) path = placeTop(path.split("/")[0]!) + path.slice(path.indexOf("/"));
+    if (!path) continue;
     if (file.size > LIMITS.file && extname(path) !== "zip") {
       skipped.push(`${path} (too large)`);
+      skippedCount++;
       continue;
     }
     if (extname(path) === "zip") {
-      const several = list.filter((f) => extname(f.name) === "zip").length > 1 || list.length > 1;
-      const r = await readZip(new Uint8Array(await file.arrayBuffer()), several ? path.replace(/\.zip$/i, "") + "/" : "");
-      out.push(...r.files);
-      skipped.push(...r.skipped);
+      // several items, or adding: the zip's contents go into a folder named after it
+      const inFolder = add || list.length > 1;
+      const folder = path.replace(/\.zip$/i, "");
+      const prefix = inFolder ? (add && !folder.includes("/") ? placeTop(folder) : folder) + "/" : "";
+      const r = await readZip(new Uint8Array(await file.arrayBuffer()), prefix);
+      // loops, not push(...): a big zip would overflow the call stack
+      for (const f of r.files) out.push(f);
+      for (const s of r.skipped) skipped.push(s);
+      skippedCount += r.skippedCount;
       continue;
     }
     if (kindOf(path) === "other" && file.size > 8 * 1024 * 1024) {
       skipped.push(`${path} (not Markdown or an image)`);
+      skippedCount++;
       continue;
     }
     out.push(makeFile(path, new Uint8Array(await file.arrayBuffer())));
   }
-  return { files: out, skipped };
+  const label = top ?? (list.length === 1 ? list[0]!.name.replace(/\.zip$/i, "") : `${out.length} file${out.length === 1 ? "" : "s"}`);
+  const renamedFolders = [...renameTop].filter(([from, to]) => from !== to).length;
+  return { files: out, skipped, skippedCount, label, renamedFolders };
 }
 
-/** Walk dropped folders (DataTransferItem.webkitGetAsEntry) */
+/** Walk dropped folders (DataTransferItem.webkitGetAsEntry). Paths keep the folder name, as the folder picker does. */
 async function fromDataTransfer(dt: DataTransfer): Promise<File[]> {
   const entries = Array.from(dt.items)
     .map((i) => (i.kind === "file" ? i.webkitGetAsEntry?.() : null))
@@ -156,51 +389,332 @@ async function fromDataTransfer(dt: DataTransfer): Promise<File[]> {
     }
   };
   for (const e of entries) await walk(e, e.name);
-  // a single dropped folder: its contents become the workspace root
-  if (entries.length === 1 && entries[0]!.isDirectory) {
-    const root = entries[0]!.name + "/";
-    return out.map((f) => {
-      const p = (f as File & { webkitRelativePath: string }).webkitRelativePath.slice(root.length);
-      const nf = new File([f], p, { type: f.type });
-      Object.defineProperty(nf, "webkitRelativePath", { value: p });
-      return nf;
-    });
-  }
+  // a single top folder is stripped (replace) or kept (add) by fromFileList
   return out;
 }
 
 // -------------------------------------------------------------- persistence --
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let maxTimer: ReturnType<typeof setTimeout> | undefined;
+let lastMaxWait = 1500;
+let maxDue = 0;
+/** Size of the dirty texts last written to the unload backup successfully */
+let provenBackup = 0;
+let saving = 0;
 const storageError = ref("");
+const BLOCKED_MESSAGE = "This browser is blocking storage, so files and settings won't be remembered.";
+/** IndexedDB refused at start-up (site data blocked): work for this visit only, without retrying every save */
+let storageBlocked = false;
+/**
+ * The stored workspace could not be read (too large, damaged, out of memory).
+ * It is left in place so a later reload can try again: nothing is saved over
+ * it until the user adds any content of their own (touch() clears this).
+ */
+let readFailed = false;
+/** Set (synchronously) before a workspace write and cleared after it: left behind, the write never finished */
+const SAVING_KEY = "mdview.saving.v1";
+const UNREADABLE_MESSAGE = "Your last workspace could not be reopened (it may be too large for this browser). Open the files again to continue.";
+const INCOMPLETE_EMPTY = "Your last workspace was not saved completely (it may be too large for this browser), so it could not be reopened. Open the files again to continue.";
+const INCOMPLETE_OLDER = "Your latest workspace was not saved completely (it may be too large for this browser), so the last complete save was reopened.";
+/**
+ * The unload backup could not be written (localStorage blocked or full), so the
+ * last unsaved second would be lost on a quick reload: save sooner instead.
+ */
+let backupFailed = false;
+const MAX_WAIT = 1500;
+const MAX_WAIT_NO_BACKUP = 400;
 
+const channel: BroadcastChannel | null = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("mdview") : null;
+(channel as unknown as { unref?: () => void } | null)?.unref?.();
+if (channel) {
+  channel.onmessage = (e: MessageEvent<{ rev?: number; tab?: string }>) => {
+    // another tab just saved: stop writing at once rather than at our next save
+    if (e.data?.tab !== TAB && (e.data?.rev ?? 0) > knownRev) markStale();
+  };
+}
+
+function announce(rev: number) {
+  try {
+    channel?.postMessage({ rev, tab: TAB });
+  } catch {
+    /* closed channel: the revision check in save() still protects storage */
+  }
+}
+
+function markStale() {
+  staleTab.value = true;
+  cancelSave();
+}
+
+/** Read-check-write of the stored workspace must not interleave with another tab's */
+function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  return locks?.request ? (locks.request("mdview-workspace", fn) as Promise<T>) : fn();
+}
+
+/**
+ * Save 400 ms after the last change, and in any case `maxWait` after the first
+ * unsaved one: a second timer, set once and never pushed back, so a long burst
+ * of typing (each key in a big document taking a while) still gets saved.
+ * maxWait is 1.5 s while the unload backup can catch the last edits, and 400 ms
+ * when it cannot: the edits are too big for it, or writing it failed.
+ */
 function scheduleSave() {
+  if (staleTab.value || storageBlocked || readFailed) return;
+  // decided on every change: an edit at the far end of a big document can make the backup too big mid-burst
+  lastMaxWait = backupPossible() ? MAX_WAIT : MAX_WAIT_NO_BACKUP;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(save, 400);
+  saveTimer = setTimeout(runSave, 400);
+  const due = Date.now() + lastMaxWait;
+  if (maxTimer === undefined || due < maxDue) {
+    clearTimeout(maxTimer);
+    maxTimer = setTimeout(runSave, lastMaxWait);
+    maxDue = due;
+  }
+}
+
+function runSave() {
+  cancelSave();
+  save();
+}
+
+function cancelSave() {
+  clearTimeout(saveTimer);
+  clearTimeout(maxTimer);
+  saveTimer = undefined;
+  maxTimer = undefined;
+}
+
+/**
+ * Whether the unload backup could hold the current edits. Decided up front, so
+ * the short wait applies before an unload finds out: the dirty texts are
+ * measured on every change, and a real backup is written (and kept: it is
+ * cleared by the next save) whenever they outgrow twice the size last proven
+ * to fit, which also catches a full localStorage.
+ */
+function backupPossible(): boolean {
+  if (backupFailed) return false;
+  let size = 0;
+  for (const f of files.value.values()) {
+    if (f.kind !== "md" || !f.dirty) continue;
+    const text = f.text ?? "";
+    const base = storedTexts.get(f.path);
+    if (base === undefined || text.length <= PATCH_FROM) size += text.length;
+    else {
+      // a big document goes into the backup as its changed spans: too many of them and it cannot
+      const spans = diffSpans(base, text);
+      if (!spans) return false;
+      size += patchSize(spans);
+    }
+    if (size > BACKUP_MAX) return false;
+  }
+  if (size > 0 && size > provenBackup * 2) {
+    if (!writeBackup()) return false;
+    provenBackup = size;
+  }
+  return true;
+}
+
+/**
+ * The tab is being hidden or closed. Start the save now, and since the browser
+ * may drop an IndexedDB write that starts during unload, also put the edited
+ * texts in localStorage, which writes synchronously; restore() merges them.
+ * Only after restore() (before it the in-memory workspace is empty) and never
+ * from a stale tab (its copy is older than what is stored).
+ */
+function flushSave() {
+  if (!restored.value || staleTab.value) return;
+  const pending = saveTimer !== undefined || maxTimer !== undefined;
+  if (!pending && saving === 0) return; // storage is up to date
+  writeBackup();
+  if (pending) {
+    cancelSave();
+    save();
+  }
+}
+
+/** Write the unload backup; false when it could not be (too big, or refused) */
+function writeBackup(): boolean {
+  try {
+    const texts: Record<string, string | TextPatch> = {};
+    for (const f of files.value.values()) {
+      if (f.kind !== "md" || !f.dirty) continue;
+      const text = f.text ?? "";
+      const base = storedTexts.get(f.path);
+      // a big document: only the edit since it was last stored (typically a few keys)
+      // (too many spans: the full text, which then usually does not fit and the wait was short)
+      texts[f.path] = (base !== undefined && text.length > PATCH_FROM ? makePatch(base, text) : null) ?? text;
+    }
+    if (Object.keys(texts).length === 0) return true;
+    const now = Date.now();
+    const json = JSON.stringify({ rev: knownRev, tab: TAB, savedAt: now, files: texts } satisfies Backup);
+    // too big for a synchronous write: these edits rely on the IndexedDB save alone (scheduleSave saves sooner)
+    if (json.length > BACKUP_MAX) {
+      lsRemove(BACKUP_KEY);
+      return false;
+    }
+    if (lsSet(BACKUP_KEY, json)) {
+      backupWrittenAt = now;
+      return true;
+    }
+    // refused (full or blocked): from now on save without the 1.5 s grace
+    lsRemove(BACKUP_KEY);
+    backupFailed = true;
+    return false;
+  } catch {
+    backupFailed = true;
+    return false;
+  }
+}
+
+function readBackup(): Backup | null {
+  try {
+    const raw = lsGet(BACKUP_KEY);
+    const b = raw ? (JSON.parse(raw) as Backup) : null;
+    return b && typeof b.rev === "number" && b.files && typeof b.files === "object" ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearBackup() {
+  lsRemove(BACKUP_KEY);
 }
 
 async function save() {
-  const list = [...files.value.values()];
+  if (staleTab.value) return;
+  const record: StoredWorkspace = { files: [...files.value.values()], current: current.value, label: label.value, baseUrl: baseUrl.value, savedAt: Date.now() };
+  storedCurrent = record.current;
+  const gen = generation;
+  saving++;
   try {
-    await idbSet(IDB_KEY, { files: list, current: current.value, label: label.value, baseUrl: baseUrl.value, savedAt: Date.now() });
+    if (gen === contentGen) {
+      // only the shown document changed: no revision, no announcement
+      await idbSet(IDB_CUR, record.current);
+      storageError.value = "";
+      return;
+    }
+    await withLock(async () => {
+      const meta = (await idbGet(IDB_REV)) as RevMeta | undefined;
+      // another tab wrote after we loaded: writing now would throw its work away
+      if ((meta?.rev ?? 0) > knownRev) return markStale();
+      const rev = Math.max(meta?.rev ?? 0, knownRev) + 1;
+      // a big write can take seconds; closing the tab meanwhile (or a full disk) loses it without a trace
+      lsSet(SAVING_KEY, JSON.stringify({ rev, tab: TAB }));
+      await idbSetMany([
+        [IDB_KEY, { ...record, rev }],
+        [IDB_REV, { rev, tab: TAB } satisfies RevMeta],
+      ]);
+      lsRemove(SAVING_KEY);
+      knownRev = rev;
+      contentGen = gen;
+      storedTexts.clear();
+      for (const f of record.files) if (f.kind === "md") storedTexts.set(f.path, f.text ?? "");
+      // only a save at least as new as the backup replaces it: a save that was
+      // already running when the tab was hidden finishes with older text
+      if (backupWrittenAt < record.savedAt!) clearBackup();
+      announce(rev);
+    });
     storageError.value = "";
   } catch (e) {
-    storageError.value = /quota/i.test(String(e)) ? "Browser storage is full: these files will not be remembered after you close the tab." : "These files could not be saved in the browser and will not be remembered.";
+    storageError.value = storageBlocked ? BLOCKED_MESSAGE : /quota/i.test(String(e)) ? "Browser storage is full: these files will not be remembered after you close the tab." : "These files could not be saved in the browser and will not be remembered.";
+  } finally {
+    saving--;
   }
 }
 
-async function restore() {
+/** Load the stored workspace (and any unsaved edits backed up at unload). Opening files waits for it. */
+function restore(): Promise<void> {
+  restoring ??= doRestore().finally(() => (restoring = null));
+  return restoring;
+}
+
+async function doRestore() {
+  const gen = generation;
   try {
-    const data = (await idbGet(IDB_KEY)) as { files: WsFile[]; current: string | null; label: string; baseUrl?: string } | undefined;
-    if (data?.files?.length) {
-      files.value = new Map(data.files.map((f) => [f.path, f]));
-      label.value = data.label ?? "";
-      baseUrl.value = data.baseUrl;
-      current.value = data.current && files.value.has(data.current) ? data.current : (pickEntry([...files.value.keys()]) ?? null);
+    // Under the lock, stored data and the saving marker together: a save running
+    // in another tab finishes first, and none can start (and set its marker)
+    // between the two reads, so its marker is not mistaken for a lost write.
+    const [data, meta, lastShown, marker] = await withLock(async () => {
+      const [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
+      let mk: { rev?: number } | null = null;
+      try {
+        mk = JSON.parse(lsGet(SAVING_KEY) ?? "null") as { rev?: number } | null;
+      } catch {
+        /* damaged marker: ignore */
+      }
+      return [d, m, c, mk] as const;
+    });
+    knownRev = meta?.rev ?? data?.rev ?? 0;
+    // a write newer than what is stored started and never finished: say so rather than open silently
+    if (marker && (marker.rev ?? 0) > knownRev) storageError.value = data?.files?.length ? INCOMPLETE_OLDER : INCOMPLETE_EMPTY;
+    // Edits backed up at unload apply when nothing newer was stored since: either
+    // no save followed them, or only the same tab's own saves did (possibly
+    // dropped mid-unload: savedAt tells). Another tab's later save wins.
+    const backup = readBackup();
+    const fresh = backup && (backup.rev === knownRev || (meta?.tab === backup.tab && backup.savedAt >= (data?.savedAt ?? 0)));
+    const extra = fresh ? backup.files : null;
+    if (backup && !extra) clearBackup();
+    const list = (data?.files ?? []).map(typedByPath);
+    storedTexts.clear();
+    for (const f of list) if (f.kind === "md") storedTexts.set(f.path, f.text ?? "");
+    if (extra) {
+      const byPath = new Map(list.map((f, i) => [f.path, i]));
+      for (const [path, entry] of Object.entries(extra)) {
+        const p = normalize(path);
+        if (!p) continue;
+        const i = byPath.get(p);
+        const cur = i === undefined ? undefined : list[i]!;
+        // a patch applies only to the very text it was made from
+        const text = typeof entry === "string" ? entry : cur?.kind === "md" && cur.text !== undefined ? applyPatch(cur.text, entry) : undefined;
+        if (typeof text !== "string") continue;
+        if (i === undefined) list.push({ path: p, kind: "md", text, size: text.length, dirty: true });
+        else if (cur!.kind === "md" && cur!.text !== text) list[i] = { ...cur!, text, size: text.length, dirty: true };
+      }
     }
-  } catch {
-    /* private mode or blocked storage: start empty */
+    if (list.length) {
+      // display copies are not stored; derive them again from the originals
+      const shown = await Promise.all(list.map(displayCopy));
+      if (generation !== gen) {
+        // the workspace changed while this ran: the user's action wins, and storage follows it
+        scheduleSave();
+        throw new Error("superseded");
+      }
+      revokeAll();
+      files.value = new Map(list.map((f) => [f.path, f]));
+      structure.value++;
+      list.forEach((f, i) => {
+        const v = shown[i];
+        if (v) views.set(f.path, v);
+      });
+      label.value = data?.label ?? "";
+      baseUrl.value = data?.baseUrl;
+      const want = typeof lastShown === "string" && files.value.has(lastShown) ? lastShown : data?.current;
+      current.value = want && files.value.has(want) ? want : (pickEntry([...files.value.keys()]) ?? null);
+      storedCurrent = current.value;
+      // what was just loaded is what is stored: not a change to save (the merged backup below is)
+      contentGen = extra ? -1 : generation;
+      // the backed-up edits go into IndexedDB properly now
+      if (extra) scheduleSave();
+    }
+  } catch (e) {
+    // blocked or broken storage: start empty and say once that nothing will be remembered
+    if ((e as Error)?.message !== "superseded") {
+      if ((e as Error)?.name === "SecurityError" || !hasLocalStorage()) {
+        storageBlocked = true;
+        storageError.value = BLOCKED_MESSAGE;
+      } else {
+        // too large, damaged or out of memory: keep it stored for a later try, and say so
+        readFailed = true;
+        storageError.value = UNREADABLE_MESSAGE;
+        // its small revision record still reads: files opened later are saved as the next revision, not refused as stale
+        knownRev = ((await idbGet(IDB_REV).catch(() => undefined)) as RevMeta | undefined)?.rev ?? knownRev;
+      }
+    }
   }
+  // without localStorage there is no unload backup: save sooner
+  if (!hasLocalStorage()) backupFailed = true;
   restored.value = true;
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 }
@@ -209,7 +723,9 @@ async function restore() {
 
 function download(name: string, data: Blob) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(data);
+  // octet-stream: the URL is for saving only. An original SVG (or HTML) blob must
+  // never be a document this origin could navigate to and run.
+  a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
   a.download = name;
   document.body.appendChild(a);
   a.click();
@@ -218,9 +734,16 @@ function download(name: string, data: Blob) {
 }
 
 async function zipAll(): Promise<Blob> {
-  const entries: Record<string, Uint8Array> = {};
+  // no prototype: files named "__proto__" or "toString" are ordinary keys
+  const entries: Record<string, Uint8Array> = Object.create(null);
+  const lower = new Set<string>();
   for (const f of files.value.values()) {
-    entries[f.path] = f.kind === "md" ? strToU8(f.text ?? "") : new Uint8Array(await f.blob!.arrayBuffer());
+    // never write "..", a leading "/" or an empty name, whatever got into the workspace
+    // case-insensitive: "README.md" and "readme.md" would be one file once unzipped on macOS or Windows
+    const path = uniquePath(normalize(f.path), (p) => lower.has(clashKey(p)));
+    if (!path) continue;
+    lower.add(clashKey(path));
+    entries[path] = f.kind === "md" ? strToU8(f.text ?? "") : new Uint8Array(await f.blob!.arrayBuffer());
   }
   return new Blob([zipSync(entries, { level: 6 }) as BlobPart], { type: "application/zip" });
 }
@@ -234,7 +757,8 @@ function markClean(only?: string[]) {
 /** Put an image into the workspace at `path` (used by missing-image slots and editor paste) */
 async function addImage(path: string, file: File | Blob) {
   const p = normalize(path);
-  const blob = new Blob([await file.arrayBuffer()], { type: file.type || mimeOf(p) });
+  // typed by the path it is stored under, never by file.type (an SVG dropped on "pic.png" is not trusted as SVG)
+  const blob = new Blob([await file.arrayBuffer()], { type: mimeOf(p) });
   await addFiles([{ path: p, kind: "image", blob, size: blob.size }], { open: current.value ?? undefined });
 }
 
@@ -264,6 +788,14 @@ export function useWorkspace() {
     removeFile,
     updateText,
     closeAll,
+    confirmDiscard,
+    flushSave,
+    staleTab,
+    structure,
+    /** For tests: whether saves use the short wait (no unload backup possible) */
+    _saveMaxWait: () => lastMaxWait,
+    /** Resolves once a running restore() has finished (at once if none is running) */
+    ready: () => restoring ?? Promise.resolve(),
     fromFileList,
     fromDataTransfer,
     restore,
@@ -278,5 +810,13 @@ export function useWorkspace() {
 
 // keep the current document in the address bar when it changes for other reasons
 if (typeof window !== "undefined") {
-  watch(current, () => scheduleSave());
+  watch(current, (c) => {
+    if (c !== storedCurrent) scheduleSave();
+  });
+  // typing saves 400 ms later; closing or hiding the tab in that window must not lose it
+  window.addEventListener("pagehide", flushSave);
+  window.addEventListener("beforeunload", flushSave);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushSave();
+  });
 }

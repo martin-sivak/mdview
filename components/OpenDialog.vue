@@ -11,14 +11,31 @@ const text = ref("");
 const name = ref("Pasted.md");
 const field = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
+// Where focus goes back to when the dialog closes. Left alone it lands on
+// <body>: the menu item that opened the dialog is gone by then.
+let opener: HTMLElement | null = null;
+function restoreFocus() {
+  const target = opener?.isConnected && opener.offsetParent !== null ? opener : document.querySelector<HTMLElement>('[data-tour="open"] [data-trigger]');
+  opener = null;
+  target?.focus();
+}
+
 watch(
   () => props.mode,
   async (m) => {
     if (m) {
-      if (!dlg.value?.open) dlg.value?.showModal();
+      if (!dlg.value?.open) {
+        opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+        dlg.value?.showModal();
+      }
       await nextTick();
       field.value?.focus();
-    } else dlg.value?.close();
+    } else {
+      // Esc has already closed the native dialog by the time mode is cleared
+      if (dlg.value?.open) dlg.value.close();
+      await nextTick();
+      restoreFocus();
+    }
   },
 );
 

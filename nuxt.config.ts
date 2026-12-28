@@ -61,6 +61,8 @@ export default defineNuxtConfig({
       meta: [
         { name: "description", content: DESCRIPTION },
         { name: "author", content: "Martin Sivák" },
+        // documents must not tell the sites they link to (or load from) where they were read
+        { name: "referrer", content: "no-referrer" },
         { name: "theme-color", content: "#f6f6f2", media: "(prefers-color-scheme: light)" },
         { name: "theme-color", content: "#0d0f10", media: "(prefers-color-scheme: dark)" },
         { property: "og:type", content: "website" },

@@ -265,11 +265,30 @@ export function mergeStyles(base: StyleMap, over: StyleMap): StyleMap {
   return out;
 }
 
+// Functions a style value may call. Everything here only computes a colour or
+// a length; anything else (url(), image-set(), cross-fade(), element(), paint()
+// and whatever CSS adds next) is refused, because an allowlist cannot miss a
+// function that makes the browser fetch something.
+const SAFE_FUNCTIONS = new Set(["var", "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color-mix", "calc", "min", "max", "clamp"]);
+
 /** Values may not break out of the declaration or load anything */
 export function safeValue(v: string): string | null {
   const s = v.trim();
   if (!s || s.length > 200) return null;
-  if (/[;{}<>\\]|url\s*\(|expression\s*\(|@import|\/\*/i.test(s)) return null;
+  // Style files can be imported from anywhere, so a value must not be able to
+  // make the browser fetch something (a tracking pixel, also copied into
+  // exported HTML) or break out of its declaration. Backslashes are refused
+  // because CSS escapes (\75 rl) would spell a blocked name past the checks.
+  if (/[;{}<>\\@]|\/\*/.test(s)) return null;
+  // every "(" must belong to an allowed function name written right before
+  // it; a bare "(" is only grouping inside calc() (CSS never treats a name
+  // followed by a space and "(" as a function call)
+  for (let i = s.indexOf("("); i >= 0; i = s.indexOf("(", i + 1)) {
+    const name = /([\w-]*)$/.exec(s.slice(0, i))![1]!.toLowerCase();
+    if (name && !SAFE_FUNCTIONS.has(name)) return null;
+  }
+  // a quoted string holding "//" could be a URL some property resolves
+  if (/["']/.test(s) && s.includes("//")) return null;
   return s;
 }
 
@@ -323,7 +342,13 @@ export function presetById(id: string): Preset {
 
 /** Validate an imported style file */
 export function parseStyleFile(json: string): { preset: string; overrides: StyleMap } {
-  const data = JSON.parse(json) as { preset?: unknown; overrides?: unknown; mdview?: unknown };
+  let data: { preset?: unknown; overrides?: unknown; mdview?: unknown };
+  try {
+    data = JSON.parse(json);
+  } catch {
+    // the raw parser message ("Unexpected token…") means nothing to a reader
+    throw new Error("That file is not a valid mdview style file (it is not JSON)");
+  }
   if (!data || typeof data !== "object" || data.mdview !== "styles") throw new Error("Not an mdview style file");
   const preset = typeof data.preset === "string" ? presetById(data.preset).id : "mdview";
   const overrides: StyleMap = {};

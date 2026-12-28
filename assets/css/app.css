@@ -196,7 +196,36 @@
 }
 
 /* App frame: everything but the document is hidden when printing */
+/* The document scroller is a containment box: anything in a document styled
+   position: fixed (raw HTML can carry inline styles) is positioned and clipped
+   inside the document area, so it cannot lay itself over the header, menus or
+   dialogs. isolation keeps its z-index from competing with the app's layers. */
+[data-scroller] {
+  contain: layout paint;
+  isolation: isolate;
+}
+/* focusable (tabindex -1) only so focus can be placed on the document after
+   it opens; a ring around the whole reading area would just be noise */
+[data-scroller]:focus {
+  outline: none;
+}
+
 @media print {
+  /* the page tokens go back to light on paper too (see the note in doc.css) */
+  .dark {
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --ink: #111314;
+    --body: #3a3f42;
+    --muted: #5b6164;
+    --accent: #0a6e55;
+    --line: rgba(17, 19, 20, 0.1);
+    --line-strong: #111314;
+    --underline: rgba(17, 19, 20, 0.32);
+    --chip: rgba(17, 19, 20, 0.035);
+    --chip-on: rgba(17, 19, 20, 0.07);
+    color-scheme: light;
+  }
   .no-print {
     display: none !important;
   }
@@ -205,8 +234,24 @@
     background: #fff !important;
   }
   .print-root {
+    /* containment would keep the document from flowing across pages */
+    contain: none !important;
     overflow: visible !important;
     height: auto !important;
     padding: 0 !important;
+  }
+}
+
+/* Reduced motion: the tour's gliding spotlight, the callout chevron, the
+   highlight on a jumped-to heading and any later transition all settle at
+   once. The document's own copy of this rule is in doc.css (for exports). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }

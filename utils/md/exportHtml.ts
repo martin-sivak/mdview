@@ -4,6 +4,7 @@ import docCss from "~/assets/css/doc.css?raw";
 import { escapeHtml } from "./plugins";
 import { KATEX_OPTIONS, loadKatex } from "./hydrate";
 import { sanitizeForExport } from "./render";
+import { inlineRemoteImages, prepareExportLinks } from "./exportLinks";
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -18,6 +19,10 @@ export interface ExportOptions {
   title: string;
   userCss: string;
   dark: boolean;
+  /** Workspace path of the exported document: links into it stay in-page anchors */
+  path?: string;
+  /** Remote images are on: try to embed them (they never load from the export) */
+  remoteImages?: boolean;
 }
 
 export async function buildStandaloneHtml(rendered: HTMLElement, opts: ExportOptions): Promise<string> {
@@ -53,11 +58,8 @@ export async function buildStandaloneHtml(rendered: HTMLElement, opts: ExportOpt
       });
     }
   }
-  // internal links point at sibling files, as they would in the original folder
-  clone.querySelectorAll<HTMLAnchorElement>("a[data-internal]").forEach((a) => {
-    const hash = a.getAttribute("data-hash");
-    a.setAttribute("href", (a.getAttribute("data-internal") ?? "").replace(/\.(md|markdown|mdown|mkd)$/i, ".html") + (hash ? `#${hash}` : ""));
-  });
+  prepareExportLinks(clone, opts.path);
+  await inlineRemoteImages(clone, { fetchImages: !!opts.remoteImages });
   clone.querySelectorAll("[data-line]").forEach((n) => n.removeAttribute("data-line"));
   // the exported body is sanitised once more, with mermaid's SVG kept
   const body = sanitizeExport(clone.innerHTML);

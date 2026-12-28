@@ -14,6 +14,10 @@ function onDoc(e: Event) {
 function onKey(e: KeyboardEvent) {
   if (!open.value) return;
   if (e.key === "Escape") {
+    // this Esc is the menu's: nothing underneath (the Settings panel, the
+    // drawer) should close with it
+    e.preventDefault();
+    e.stopPropagation();
     open.value = false;
     (root.value?.querySelector("[data-trigger]") as HTMLElement | null)?.focus();
   }
@@ -43,6 +47,16 @@ onBeforeUnmount(() => {
 function close() {
   open.value = false;
 }
+// Choosing an item removes it, and focus fell to <body>. Give it back to the
+// trigger, unless the action moved it somewhere on purpose (a dialog's field).
+// A timeout lets dialogs opened by the action take focus first.
+function chose() {
+  close();
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (!a || a === document.body) (root.value?.querySelector("[data-trigger]") as HTMLElement | null)?.focus();
+  }, 0);
+}
 </script>
 
 <template>
@@ -59,7 +73,7 @@ function close() {
     >
       <slot name="trigger" />
     </button>
-    <div v-if="open" ref="panel" class="menu mt-1" :class="props.align === 'right' ? 'right-0' : 'left-0'" role="menu" @click="close">
+    <div v-if="open" ref="panel" class="menu mt-1" :class="props.align === 'right' ? 'right-0' : 'left-0'" role="menu" @click="chose">
       <slot :close="close" />
     </div>
   </div>

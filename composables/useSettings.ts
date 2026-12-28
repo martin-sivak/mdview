@@ -1,45 +1,20 @@
 // Viewer settings, kept in localStorage (no cookies).
 import { reactive, watch, computed } from "vue";
-import { PROFILES, type Feature, type FeatureSet, type ProfileId } from "~/utils/md/parser";
-import { compileStyles, mergeStyles, presetById, type StyleMap } from "~/utils/md/styles";
+import { PROFILES, type FeatureSet } from "../utils/md/parser";
+import { compileStyles, mergeStyles, presetById } from "../utils/md/styles";
+import { DEFAULTS, sanitizeSettings, type Settings } from "../utils/md/settings";
+import { lsGet, lsSet } from "../utils/md/storage";
 
-export interface Settings {
-  profile: ProfileId;
-  /** Per-feature changes on top of the profile */
-  featureOverrides: Partial<Record<Feature, boolean>>;
-  preset: string;
-  styles: StyleMap;
-  remoteImages: boolean;
-  showTree: boolean;
-  showOutline: boolean;
-  /** Editor and preview side by side when editing */
-  editLayout: "split" | "editor";
-  syncScroll: boolean;
-}
+export type { Settings };
 
 const KEY = "mdview.settings.v1";
 
-const DEFAULTS: Settings = {
-  profile: "everything",
-  featureOverrides: {},
-  preset: "mdview",
-  styles: {},
-  remoteImages: true,
-  showTree: true,
-  showOutline: true,
-  editLayout: "split",
-  syncScroll: true,
-};
-
 function load(): Settings {
-  if (typeof localStorage === "undefined") return structuredClone(DEFAULTS);
   try {
-    const raw = localStorage.getItem(KEY);
+    // lsGet never throws: with site data blocked even `typeof localStorage` did, at start-up
+    const raw = lsGet(KEY);
     if (!raw) return structuredClone(DEFAULTS);
-    const data = JSON.parse(raw) as Partial<Settings>;
-    const s = { ...structuredClone(DEFAULTS), ...data };
-    if (!(s.profile in PROFILES)) s.profile = DEFAULTS.profile;
-    return s;
+    return sanitizeSettings(JSON.parse(raw));
   } catch {
     return structuredClone(DEFAULTS);
   }
@@ -54,11 +29,8 @@ export function useSettings() {
     watch(
       state,
       () => {
-        try {
-          localStorage.setItem(KEY, JSON.stringify(state));
-        } catch {
-          /* storage full or disabled: settings just do not persist */
-        }
+        // storage full or blocked: settings last for this visit only
+        lsSet(KEY, JSON.stringify(state));
       },
       { deep: true },
     );

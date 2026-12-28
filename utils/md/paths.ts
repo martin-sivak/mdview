@@ -2,7 +2,7 @@
 // without a leading slash: "docs/guide/intro.md".
 
 export const MD_EXTENSIONS = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdx", "qmd", "rmd", "txt"];
-export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "ico", "apng"];
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "svgz", "bmp", "ico", "apng"];
 
 const MIME: Record<string, string> = {
   png: "image/png",
@@ -130,4 +130,47 @@ export function stripCommonRoot(paths: string[]): (p: string) => string {
   const first = split[0]![0];
   if (!split.every((s) => s[0] === first)) return (p) => p;
   return (p) => p.slice(first!.length + 1);
+}
+
+/**
+ * The address-bar hash for a workspace document: "#/docs/a%23b.md#Heading".
+ * Each path segment is encoded with encodeURIComponent, so "#", "?" and "%" in
+ * file names survive; encodeURI left "#" alone and the name was cut there.
+ */
+export function docHash(path: string, anchor = ""): string {
+  return `#/${path.split("/").map(encodeURIComponent).join("/")}${anchor ? "#" + encodeURIComponent(anchor) : ""}`;
+}
+
+/** Inverse of docHash. Older encodeURI-built hashes decode the same way. */
+export function parseDocHash(h: string): { path: string; hash: string } | null {
+  if (!h.startsWith("#/")) return null;
+  const rest = h.slice(2);
+  // a "#" inside a name is always encoded, so the first raw "#" starts the anchor
+  const i = rest.indexOf("#");
+  const path = (i >= 0 ? rest.slice(0, i) : rest).split("/").map(safeDecode).join("/");
+  const hash = i >= 0 ? safeDecode(rest.slice(i + 1)) : "";
+  return { path, hash };
+}
+
+/** README or index directly inside `dir` (any case, any Markdown extension); README wins. */
+export function folderEntry(dir: string, paths: Iterable<string>): string | undefined {
+  const prefix = dir ? dir + "/" : "";
+  let index: string | undefined;
+  for (const p of paths) {
+    if (!p.startsWith(prefix) || p.includes("/", prefix.length) || !isMarkdown(p)) continue;
+    const s = stem(p).toLowerCase();
+    if (s === "readme") return p;
+    if (s === "index") index ??= p;
+  }
+  return index;
+}
+
+/**
+ * Key under which two names are the same file on a case-insensitive disk
+ * (macOS APFS/HFS+, Windows): case folded the full Unicode way (toUpperCase
+ * first, so "ß" matches "SS" and "ﬁ" matches "FI") and canonically decomposed
+ * (NFC and NFD "café" match). Accents are kept: APFS keeps "é" and "e" apart.
+ */
+export function clashKey(name: string): string {
+  return name.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
 }

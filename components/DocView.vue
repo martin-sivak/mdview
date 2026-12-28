@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // One rendered document: sanitised HTML, then links and images wired to the
 // workspace, then math, code and diagrams enhanced on demand.
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { renderMarkdown, type Rendered } from "~/utils/md/render";
-import { resolveLinks, findByName, type LinkReport } from "~/utils/md/links";
-import { addHeadingAnchors, hydrateCode, hydrateMath, hydrateMermaid, resetMermaid } from "~/utils/md/hydrate";
-import { slugify } from "~/utils/md/plugins";
+import type { LinkReport } from "~/utils/md/links";
+import { buildDocument, createSettler, findHashTarget, focusKeyOf, moveChildren, restoreFocus, revertIfRefused } from "~/utils/md/embeds";
+import { addHeadingAnchors, hydrateCode, hydrateMath, hydrateMermaid, prepareLightMermaid, resetMermaid, swapMermaidForPrint } from "~/utils/md/hydrate";
+import { docHash } from "~/utils/md/paths";
 import type { FeatureSet } from "~/utils/md/parser";
 
 const props = defineProps<{
@@ -29,7 +30,11 @@ const emit = defineEmits<{
   image: [src: string, alt: string];
   addImage: [path: string, file: File];
   openUrl: [url: string];
-  toggleTask: [index: number, checked: boolean];
+  /** Source line (0-based, in the whole file) of the task's `[ ]` */
+  /** key: fingerprint of the task's source line (data-task-key) */
+  toggleTask: [line: number, checked: boolean, key: string];
+  /** A link to something that is not in the workspace was clicked */
+  brokenLink: [message: string];
   rendered: [r: Rendered, report: LinkReport];
 }>();
 
@@ -41,99 +46,127 @@ function fmEntries(): [string, unknown][] {
   return Object.entries(fm.value?.data ?? {});
 }
 function fmValue(v: unknown): string[] | string {
+  // `key:` with nothing after it is YAML null: show it empty, not as "null"
+  if (v == null) return "";
   if (Array.isArray(v)) return v.map((x) => (typeof x === "object" ? JSON.stringify(x) : String(x)));
   if (v instanceof Date) return v.toISOString().slice(0, 10);
   if (v && typeof v === "object") return JSON.stringify(v);
   return String(v);
 }
 
-let seq = 0;
-async function process() {
+const renders = createSettler();
+/** The dark/light re-render of diagrams, which print and export also wait for */
+let themeWork: Promise<void> = Promise.resolve();
+
+async function process(run: number) {
   const el = root.value;
-  if (!el) return;
-  const run = ++seq;
-  el.innerHTML = rendered.value.html;
-  embedNotes(el, 0);
-  const report = resolveLinks(el, {
-    path: props.path,
-    has: props.has,
-    urlFor: props.urlFor,
-    paths: props.paths,
-    baseUrl: props.baseUrl,
-    remoteImages: props.remoteImages,
-  });
-  addHeadingAnchors(el);
-  el.querySelectorAll<HTMLInputElement>(".task-list-item input[type=checkbox], li > input[type=checkbox]").forEach((c, i) => {
-    c.disabled = false;
-    c.dataset.task = String(i);
-  });
-  emit("rendered", rendered.value, report);
-  // enhancements are async; a newer render cancels the rest
+  if (!el) return renders.finish(run);
   const r = rendered.value;
-  if (r.hasCode) await hydrateCode(el);
-  if (run !== seq) return;
-  if (r.hasMath) await hydrateMath(el);
-  if (run !== seq) return;
-  if (r.hasMermaid) await hydrateMermaid(el, props.dark);
+  // built detached and moved in only once every image and link is resolved,
+  // so the browser never requests a remote or missing image on the way
+  const { root: built, report, enhance } = buildDocument({
+    html: r.html,
+    features: props.features,
+    noteText: props.noteText,
+    link: {
+      path: props.path,
+      has: props.has,
+      urlFor: props.urlFor,
+      paths: props.paths,
+      baseUrl: props.baseUrl,
+      remoteImages: props.remoteImages,
+    },
+  });
+  // a keyboard toggle (Space on a task) re-renders under the focused element:
+  // remember it, and the scroll position, to put both back afterwards
+  const focus = focusKeyOf(document.activeElement, el);
+  const scroller = el.closest<HTMLElement>("[data-scroller]");
+  const top = scroller?.scrollTop ?? 0;
+  // one fragment, not a spread: a spread of 100k+ nodes overflows the call stack
+  const frag = document.createDocumentFragment();
+  moveChildren(built, frag);
+  el.replaceChildren(frag);
+  addHeadingAnchors(el);
+  if (focus && !restoreFocus(el, focus) && scroller) {
+    // nothing equivalent: keep focus in the document rather than on <body>
+    if (!scroller.hasAttribute("tabindex")) scroller.tabIndex = -1;
+    scroller.focus({ preventScroll: true });
+  }
+  if (focus && scroller) scroller.scrollTop = top;
+  emit("rendered", r, report);
+  // enhancements are async and run in slices; a newer render cancels the rest
+  const stale = () => run !== renders.latest;
+  if (enhance.code) await hydrateCode(el, stale);
+  if (stale()) return;
+  if (enhance.math) await hydrateMath(el, stale);
+  if (stale()) return;
+  if (enhance.mermaid) {
+    await hydrateMermaid(el, props.dark, props.remoteImages);
+    if (props.dark && !stale()) await prepareLightMermaid(el, stale, props.remoteImages);
+  }
+  renders.finish(run);
 }
 
-/** Obsidian ![[Note]] transclusion, one level deep */
-function embedNotes(el: HTMLElement, depth: number) {
-  for (const span of Array.from(el.querySelectorAll<HTMLElement>("[data-wikiembed-note]"))) {
-    const target = span.getAttribute("data-wikiembed-note") ?? "";
-    const [name, heading] = target.split("#");
-    const found = name ? findByName(name, props.path, props.paths, false) : undefined;
-    const text = found ? props.noteText(found) : undefined;
-    const box = document.createElement("div");
-    box.className = "wikiembed-box";
-    if (!found || text == null || depth > 0) {
-      const a = document.createElement("a");
-      a.setAttribute("data-wikilink", target);
-      a.href = "#";
-      a.className = "wikilink";
-      a.textContent = target;
-      span.replaceWith(a);
-      continue;
-    }
-    let src = text;
-    if (heading) {
-      // only the section under the heading
-      const lines = text.split("\n");
-      const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && slugify(l.replace(/^#+\s*/, "")) === slugify(heading));
-      if (start >= 0) {
-        const level = /^#+/.exec(lines[start]!)![0].length;
-        const end = lines.findIndex((l, i) => i > start && /^#{1,6}\s/.test(l) && /^#+/.exec(l)![0].length <= level);
-        src = lines.slice(start, end < 0 ? undefined : end).join("\n");
-      }
-    }
-    const inner = renderMarkdown(src, props.features);
-    box.innerHTML = `<div class="wikiembed-head"></div>${inner.html.replace(/\sid="[^"]*"/g, "")}`;
-    const head = box.querySelector(".wikiembed-head")!;
-    const link = document.createElement("a");
-    link.setAttribute("data-wikilink", target);
-    link.href = "#";
-    link.textContent = `↗ ${target}`;
-    head.appendChild(link);
-    embedNotes(box, depth + 1);
-    (span.closest("p") && span.closest("p")!.textContent!.trim() === span.textContent!.trim() ? span.closest("p")! : span).replaceWith(box);
+/**
+ * Resolves when the latest render is complete: hydrated math, code and
+ * diagrams, and in dark mode the light copies printing swaps in
+ */
+async function whenSettled(): Promise<void> {
+  for (;;) {
+    const latest = renders.latest;
+    await renders.whenSettled();
+    await themeWork;
+    if (latest === renders.latest) return;
   }
 }
 
 watch(
   () => [rendered.value, props.version, props.remoteImages, props.baseUrl] as const,
-  () => nextTick(process),
+  () => {
+    // counted when scheduled, so a wait that starts before the render runs still covers it
+    const run = renders.start();
+    nextTick(() => process(run));
+  },
   { immediate: true, flush: "post" },
 );
 watch(
   () => props.dark,
-  async () => {
-    if (!root.value || !rendered.value.hasMermaid) return;
-    resetMermaid(root.value);
-    await hydrateMermaid(root.value, props.dark);
+  () => {
+    // embedded notes can bring diagrams the host itself does not have
+    const el = root.value;
+    if (!el?.querySelector(".mermaid-block")) return;
+    const dark = props.dark;
+    themeWork = (async () => {
+      resetMermaid(el);
+      await hydrateMermaid(el, dark, props.remoteImages);
+      if (dark) await prepareLightMermaid(el, undefined, props.remoteImages);
+    })();
   },
 );
 
+// print is light even from the dark theme; diagrams carry their own colours,
+// so light copies rendered ahead of time are swapped in while printing
+const beforePrint = () => root.value && props.dark && swapMermaidForPrint(root.value, true, props.remoteImages);
+const afterPrint = () => root.value && swapMermaidForPrint(root.value, false);
+onMounted(() => {
+  window.addEventListener("beforeprint", beforePrint);
+  window.addEventListener("afterprint", afterPrint);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("beforeprint", beforePrint);
+  window.removeEventListener("afterprint", afterPrint);
+});
+
 // ---------------------------------------------------------------- events ---
+
+/** Enter or Space on an image slot, remote placeholder or image does what a click does */
+function onKeydown(e: KeyboardEvent) {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const t = e.target as HTMLElement;
+  if (!t.matches?.(".img-missing, .img-remote, img[tabindex]")) return;
+  e.preventDefault(); // Space would scroll the page
+  t.click();
+}
 
 function onClick(e: MouseEvent) {
   const t = e.target as HTMLElement;
@@ -148,11 +181,24 @@ function onClick(e: MouseEvent) {
     img.src = remote.getAttribute("data-remote-src")!;
     img.referrerPolicy = "no-referrer";
     img.alt = remote.querySelector("strong")?.textContent ?? "";
+    const hadFocus = remote.contains(document.activeElement);
     remote.replaceWith(img);
+    // loaded by keyboard: focus moves to the image instead of falling to <body>
+    if (hadFocus) {
+      img.tabIndex = 0;
+      img.focus({ preventScroll: true });
+    }
     return;
   }
-  if (t instanceof HTMLInputElement && t.type === "checkbox" && t.dataset.task) {
-    emit("toggleTask", Number(t.dataset.task), t.checked);
+  if (t instanceof HTMLInputElement && t.type === "checkbox") {
+    const line = t.getAttribute("data-task-line");
+    // the text lets the source edit find the task if the preview is behind the editor
+    if (line != null && !t.disabled && !t.closest(".wikiembed-box")) {
+      const before = renders.latest;
+      const checked = t.checked;
+      emit("toggleTask", Number(line), checked, t.getAttribute("data-task-key") ?? "");
+      revertIfRefused(t, checked, () => renders.latest === before);
+    }
     return;
   }
   if (t instanceof HTMLImageElement && !t.closest("a")) {
@@ -176,8 +222,12 @@ function onClick(e: MouseEvent) {
   } else if (a.hasAttribute("data-hash")) {
     e.preventDefault();
     scrollToHash(a.getAttribute("data-hash")!);
-    history.replaceState(null, "", `#/${encodeURI(props.path)}#${encodeURIComponent(a.getAttribute("data-hash")!)}`);
-  } else if (a.getAttribute("href") === "#") {
+    history.replaceState(null, "", docHash(props.path, a.getAttribute("data-hash")!));
+  } else if (a.classList.contains("broken")) {
+    e.preventDefault();
+    emit("brokenLink", a.title || "That link points to something that is not in this workspace");
+  } else if (!/^(?:https?|mailto|tel):/i.test(a.getAttribute("href") ?? "")) {
+    // anything left unresolved would navigate the app away (to a 404)
     e.preventDefault();
   }
 }
@@ -221,12 +271,7 @@ function onDrop(e: DragEvent) {
 function scrollToHash(hash: string) {
   const el = root.value;
   if (!el || !hash) return;
-  const esc = (s: string) => CSS.escape(s);
-  const target =
-    el.querySelector<HTMLElement>(`#${esc(hash)}`) ??
-    el.querySelector<HTMLElement>(`#${esc(slugify(hash))}`) ??
-    el.querySelector<HTMLElement>(`[name="${esc(hash)}"]`) ??
-    Array.from(el.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")).find((h) => h.textContent?.replace(/^#/, "").trim().toLowerCase() === hash.toLowerCase());
+  const target = findHashTarget(el, hash);
   if (target) {
     target.scrollIntoView({ block: "start" });
     target.classList.remove("flash");
@@ -254,12 +299,12 @@ function scrollToLine(line: number, behavior: ScrollBehavior = "auto") {
   scroller.scrollTo({ top, behavior });
 }
 
-defineExpose({ root, scrollToHash, scrollToLine, rendered });
+defineExpose({ root, scrollToHash, scrollToLine, rendered, whenSettled });
 </script>
 
 <template>
   <article class="md-doc" :class="{ dark }">
-    <div v-if="fm && (fm.data || fm.error)" class="front-matter" aria-label="Front matter">
+    <div v-if="fm && ((fm.data && fmEntries().length) || fm.error)" class="front-matter" aria-label="Front matter">
       <dl v-if="fm.data">
         <template v-for="[k, v] in fmEntries()" :key="k">
           <dt>{{ k }}</dt>
@@ -273,7 +318,7 @@ defineExpose({ root, scrollToHash, scrollToLine, rendered });
       </dl>
       <p v-else class="math-error" style="margin: 0">Front matter could not be read: {{ fm.error }}</p>
     </div>
-    <div ref="root" class="md-body" @click="onClick" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" />
+    <div ref="root" class="md-body" @click="onClick" @keydown="onKeydown" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" />
   </article>
 </template>
 

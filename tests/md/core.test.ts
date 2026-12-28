@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import { normalize, resolveRef, relativeTo, stripCommonRoot, isMarkdown } from "../../utils/md/paths";
-import { readZipSync, decodeText, pickEntry, sortPaths, isJunk, LIMITS } from "../../utils/md/vfs";
+import { readZipSync, decodeText, pickEntry, sortPaths, isJunk } from "../../utils/md/vfs";
 import { splitFrontMatter } from "../../utils/md/frontmatter";
 import { renderMarkdown } from "../../utils/md/render";
 import { PROFILES } from "../../utils/md/parser";
@@ -47,8 +47,9 @@ describe("workspace", () => {
     expect(skipped.join()).toMatch(/nested zip/);
   });
   it("refuses entries over the size limit", () => {
-    const big = new Uint8Array(LIMITS.file + 1);
-    const { files, skipped } = readZipSync(zipSync({ "a.md": strToU8("x"), "big.bin": big }, { level: 9 }));
+    // small limits instead of a real 20 MB entry: same check, no 64 MB buffer
+    const big = new Uint8Array(4097);
+    const { files, skipped } = readZipSync(zipSync({ "a.md": strToU8("x"), "big.bin": big }, { level: 9 }), "", { doc: 4096, image: 4096 });
     expect(files.map((f) => f.path)).toEqual(["a.md"]);
     expect(skipped[0]).toMatch(/too large/);
   });
@@ -108,7 +109,8 @@ describe("flavours", () => {
     expect(h).toMatch(/<details class="callout callout-danger"[^>]*open/);
     expect(h).toMatch(/callout-warning"[^>]*id="w1"|id="w1"[^>]*callout-warning/);
     expect(h).toContain("Docusaurus title");
-    expect(h).toContain('class="fenced-div aside"');
+    // user classes are prefixed so they cannot pick up the app's utility classes
+    expect(h).toContain('class="fenced-div user-aside"');
   });
   it("wiki links, embeds with sizes, tags, comments", () => {
     const h = html("See [[Other Page#Intro|the intro]] and [[Plain]].\n\n![[pic.png|300]] ![[Note]]\n\n%% secret %%visible", PROFILES.obsidian.features);

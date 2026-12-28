@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { basename, dirname, isImage, isMarkdown, join, relativeTo, stem } from "~/utils/md/paths";
-import { loadRemote } from "~/utils/md/remote";
+import { basename, dirname, docHash, isImage, isMarkdown, join, normalize, parseDocHash, relativeTo, stem } from "~/utils/md/paths";
+import { displayText, displayUrl, loadRemote, parseTarget } from "~/utils/md/remote";
 import { sampleFiles } from "~/utils/md/sample";
+import { lsGet } from "~/utils/md/storage";
 import type { Rendered } from "~/utils/md/render";
 import type { LinkReport } from "~/utils/md/links";
-import type { Heading } from "~/utils/md/plugins";
+import { toggleTaskLine, type Heading } from "~/utils/md/plugins";
 
 const ws = useWorkspace();
 const { settings, features, css } = useSettings();
@@ -22,6 +23,8 @@ const lightbox = ref<{ src: string | null; alt: string }>({ src: null, alt: "" }
 const treeDrawer = ref(false);
 const dragging = ref(false);
 const dropZone = ref<"replace" | "add">("replace");
+// the storage notice can be dismissed; a different message shows again
+const dismissedStorage = ref("");
 const toasts = ref<{ id: number; text: string }[]>([]);
 const headings = ref<Heading[]>([]);
 const words = ref(0);
@@ -32,8 +35,10 @@ const renderTick = ref(0);
 const pendingHash = ref<string | null>(null);
 const touring = ref(false);
 
-const docView = ref<{ root: HTMLElement | null; scrollToHash: (h: string) => void; scrollToLine: (l: number) => void } | null>(null);
+const docView = ref<{ root: HTMLElement | null; scrollToHash: (h: string) => void; scrollToLine: (l: number) => void; whenSettled: () => Promise<void> } | null>(null);
 const scroller = ref<HTMLElement | null>(null);
+const editButton = ref<HTMLElement | null>(null);
+const treeButton = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const folderInput = ref<HTMLInputElement | null>(null);
 
@@ -42,12 +47,26 @@ const file = ws.currentFile;
 const dirtySet = computed(() => new Set([...ws.files.value.values()].filter((f) => f.dirty).map((f) => f.path)));
 const crumbs = computed(() => (ws.current.value ? ws.current.value.split("/") : []));
 
-watch(ws.files, () => version.value++);
+// files added or removed re-wire the page's links and images; a keystroke does not
+watch(ws.structure, () => version.value++);
 
+// (the browser bar colour follows the theme in plugins/theme-color.client.ts)
 useHead({
   title: () => (docTitle.value ? `${docTitle.value} · mdview` : "mdview: Markdown viewer in your browser"),
-  style: [{ key: "user-styles", innerHTML: () => css.value }],
 });
+// The document styles live in a <style> element of our own: through useHead an
+// empty stylesheet (the default preset) left the previous preset's CSS in place
+let userStyle: HTMLStyleElement | null = null;
+watch(
+  css,
+  (v) => {
+    if (typeof document === "undefined") return;
+    userStyle ??= Object.assign(document.createElement("style"), { id: "mdview-user-styles" });
+    if (!userStyle.isConnected) document.head.appendChild(userStyle);
+    userStyle.textContent = v;
+  },
+  { immediate: true },
+);
 
 let toastId = 0;
 function toast(text: string, ms = 3200) {
@@ -57,28 +76,53 @@ function toast(text: string, ms = 3200) {
 }
 
 // ---------------------------------------------------------------- opening ---
+const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+/** "2 documents, 1 image and 3 other files", by what the files actually are */
+function describeKinds(kinds: string[]): string {
+  const md = kinds.filter((k) => k === "md").length;
+  const img = kinds.filter((k) => k === "image").length;
+  const other = kinds.length - md - img;
+  const parts = [md && plural(md, "document"), img && plural(img, "image"), other && plural(other, other === kinds.length ? "file" : "other file")].filter(Boolean) as string[];
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "nothing");
+}
+
 async function ingest(list: File[], replace: boolean) {
   if (list.length === 0) return;
+  // files chosen now win over a link still downloading: without this the
+  // fetch landed afterwards and replaced what was just opened
+  if (urlRequest) cancelOpenUrl();
   ws.status.busy = true;
   try {
-    const { files, skipped } = await ws.fromFileList(list);
-    const docs = files.filter((f) => f.kind === "md");
+    // dropped on the start screen while the stored workspace is still loading: decide against what it restores
+    await ws.ready();
+    // let "Reading files…" paint before reading and the first render block the page
+    await nextTick();
+    await new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    const { files, skipped, skippedCount, label, renamedFolders } = await ws.fromFileList(list, { add: !replace });
     if (files.length === 0) {
-      toast("No Markdown files or images in what you opened");
-      return;
+      toast(skippedCount ? "Nothing in that could be opened" : "No files in what you opened");
+    } else {
+      // files without a document (images dropped alone) are added to the open workspace
+      const asReplace = replace && (files.some((f) => f.kind === "md") || !hasFiles.value);
+      const res = await ws.addFiles(files, { replace: asReplace, label: asReplace ? label : undefined });
+      if (!res) return; // kept the unsaved edits
+      editing.value = false;
+      revealDocument();
+      if (asReplace && !files.some((f) => f.kind === "md")) toast(`Opened ${describeKinds(files.map((f) => f.kind))}, no Markdown document among them`, 6000);
+      else if (!asReplace) {
+        // folders placed as "docs (2)" and files added as "name (2).md" both count
+        const renames = [renamedFolders && plural(renamedFolders, "folder"), res.renamed && plural(res.renamed, "file")].filter(Boolean).join(" and ");
+        toast(`Added ${describeKinds(files.map((f) => f.kind))}${renames ? `; ${renames} renamed rather than replace open ones` : ""}`, renames ? 6000 : 3200);
+      }
     }
-    const first = list[0] as File & { webkitRelativePath?: string };
-    const label = list.length === 1 ? first.name.replace(/\.zip$/i, "") : first.webkitRelativePath?.split("/")[0] || `${files.length} files`;
-    // images dropped alone are added to the open workspace
-    const onlyImages = docs.length === 0;
-    await ws.addFiles(files, { replace: replace && !onlyImages, label: replace && !onlyImages ? label : undefined });
-    editing.value = false;
-    if (onlyImages) toast(`Added ${files.length} image${files.length === 1 ? "" : "s"}`);
-    else if (!replace) toast(`Added ${files.length} file${files.length === 1 ? "" : "s"}`);
-    if (skipped.length) toast(`Skipped ${skipped.length}: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}`, 6000);
+    if (skippedCount) toast(`Skipped ${skippedCount}: ${skipped.slice(0, 3).map((n) => displayText(n, 60)).join(", ")}${skipped.length > 3 ? "…" : ""}`, 6000);
   } catch (e) {
-    toast((e as Error).message || "Could not open that");
+    // messages can quote a file name from the dropped files
+    toast(displayText((e as Error).message || "Could not open that", 160));
   } finally {
+    // the new document renders on the next tick: keep the notice up through it
+    await nextTick();
     ws.status.busy = false;
   }
 }
@@ -97,10 +141,41 @@ async function onFileInput(e: Event) {
 }
 
 async function openSample(tour = false) {
-  await ws.addFiles(sampleFiles(), { replace: true, label: "Sample workspace" });
+  // false: there were unsaved edits and the user chose to keep them
+  if ((await ws.addFiles(sampleFiles(), { replace: true, label: "Sample workspace" })) === false) return;
   editing.value = false;
   panel.value = null;
-  if (tour || !localStorage.getItem("mdview.tour.done")) startTour();
+  focusDocument();
+  if (tour || !lsGet("mdview.tour.done")) startTour();
+}
+// The last file removed (or everything closed) swaps the workspace for the
+// landing page, taking the focused element with it: start again on its first
+// button rather than on <body>
+watch(hasFiles, async (has) => {
+  if (has) return;
+  await nextTick();
+  const a = document.activeElement;
+  if (!a || a === document.body || !a.isConnected) document.querySelector<HTMLElement>("main button")?.focus();
+});
+// On a phone, Settings and the file drawer cover the document: one opened
+// from search, paste, a link or a file pick would change unseen behind them.
+// Close both and put focus on the document. A timeout, so this lands after a
+// closing dialog has handed focus back to its own button.
+function revealDocument() {
+  if (!settingsSheet.value && !drawerSheet.value) return;
+  panel.value = null;
+  treeDrawer.value = false;
+  setTimeout(() => scroller.value?.focus({ preventScroll: true }), 0);
+}
+// The landing page's button that opened the sample is gone once files are
+// open, and focus fell to <body>: put it on the document so the keyboard can
+// scroll it right away
+async function focusDocument() {
+  await nextTick();
+  const a = document.activeElement;
+  // gone, or hidden (the drawer below lg is only display:none when the file
+  // list setting is on, so its focused row stays connected but invisible)
+  if (!a || a === document.body || !a.isConnected || (a as HTMLElement).offsetParent === null) scroller.value?.focus({ preventScroll: true });
 }
 function startTour() {
   panel.value = null;
@@ -113,26 +188,98 @@ function startTour() {
   setTimeout(() => (touring.value = true), 350);
 }
 
-async function openUrl(url: string) {
+/**
+ * Ask before a link replaces the open workspace. Edited files get the same
+ * question as "Close all" (closeAll's wording). Without edits, a link that
+ * did not come from the Open dialog (a ?url= link from another site, a .md
+ * link in the document, a pasted URL) still asks, so nothing a page links to
+ * can silently swap out what is open.
+ */
+function confirmReplace(url: string, fromDialog: boolean): boolean {
+  // Asked before fetching rather than leaving it to addFiles: a download can
+  // take seconds and a question popping up after it reads as unprompted.
+  const n = ws.dirtyCount.value;
+  if (n) return confirm(`${n} edited file${n === 1 ? " has" : "s have"} not been downloaded. Open the link anyway? Your edits will be lost.`);
+  // only the parsed host and path are shown: the raw ?url= value can carry
+  // newlines and invisible characters that would rewrite this question
+  if (!fromDialog && hasFiles.value) return confirm(`Open ${displayUrl(url)}? It replaces the files open now.`);
+  return true;
+}
+
+// Only the newest request may finish: closing the dialog aborts it, and a
+// request that was overtaken by another one is ignored when it resolves.
+let urlRequest: AbortController | null = null;
+let urlSeq = 0;
+function cancelOpenUrl() {
+  urlRequest?.abort();
+  urlRequest = null;
+  urlSeq++;
+  remote.value = { busy: false, progress: "", error: "" };
+}
+function closeOpenDialog() {
+  cancelOpenUrl();
+  openMode.value = null;
+}
+
+async function openUrl(url: string, from: "dialog" | "external" = "external") {
+  // a link that cannot be opened is reported before anything is asked, so
+  // correcting a typo does not mean answering "close everything?" each time
+  try {
+    parseTarget(url);
+  } catch (e) {
+    if (!openMode.value) openMode.value = "url";
+    remote.value = { busy: false, progress: "", error: (e as Error).message };
+    return;
+  }
+  // asked before fetching: the dialog is modal while it loads, so nothing can
+  // be edited between the question and the replacement
+  if (!confirmReplace(url, from === "dialog")) return;
+  urlRequest?.abort();
+  const ctrl = (urlRequest = new AbortController());
+  const seq = ++urlSeq;
+  const stale = () => ctrl.signal.aborted || seq !== urlSeq;
   remote.value = { busy: true, progress: "", error: "" };
   if (!openMode.value) openMode.value = "url";
   try {
-    const r = await loadRemote(url, fetch, (done, total) => (remote.value.progress = `Fetched ${done} of ${total} files…`));
-    await ws.addFiles(r.files, { replace: true, label: r.label, baseUrl: r.baseUrl ?? "", open: r.entry });
+    const r = await loadRemote(
+      url,
+      fetch,
+      (done, total) => {
+        if (!stale()) remote.value.progress = `Fetched ${done} of ${total} files…`;
+      },
+      ctrl.signal,
+    );
+    if (stale()) return;
+    // already asked above, before the download: confirmed skips addFiles'
+    // own question so it is not asked twice
+    const added = await ws.addFiles(r.files, { replace: true, label: r.label, baseUrl: r.baseUrl ?? "", open: r.entry, confirmed: true });
+    if (added === false) {
+      remote.value.busy = false;
+      return;
+    }
     editing.value = false;
     openMode.value = null;
-    if (r.skipped.length) toast(`${r.skipped.length} file${r.skipped.length === 1 ? " was" : "s were"} left out (limits or errors)`, 5000);
+    revealDocument();
+    if (r.skipped.length) toast(`Skipped ${r.skipped.length}: ${r.skipped.slice(0, 3).map((n) => displayText(n, 70)).join(", ")}${r.skipped.length > 3 ? "…" : ""}`, 6000);
     remote.value.busy = false;
   } catch (e) {
-    remote.value = { busy: false, progress: "", error: (e as Error).message };
+    if (stale()) return;
+    // the message can quote entry names from the fetched zip or repository
+    remote.value = { busy: false, progress: "", error: displayText((e as Error).message, 300) };
+  } finally {
+    if (urlRequest === ctrl) urlRequest = null;
   }
 }
 
 async function openPasted(text: string, name: string) {
-  let path = name;
-  for (let i = 2; ws.has(path); i++) path = name.replace(/(\.\w+)$/, ` ${i}$1`);
-  await ws.addFiles([{ path, kind: "md", text, size: text.length, dirty: true }], { open: path, label: hasFiles.value ? undefined : "Pasted" });
+  // the name is typed by the user: no "..", leading "/" or missing extension ("../../x.md" made a ".." folder and a traversal entry in zips)
+  let path = normalize(name) || "Pasted.md";
+  if (!isMarkdown(path)) path += ".md";
+  // an existing name becomes "Pasted (2).md" (addFiles never overwrites)
+  const res = await ws.addFiles([{ path, kind: "md", text, size: text.length, dirty: true }], { label: hasFiles.value ? undefined : "Pasted" });
+  if (res && res.paths[0]) ws.open(res.paths[0]);
   openMode.value = null;
+  if (res) revealDocument();
 }
 
 // ---------------------------------------------------------- drag and drop ---
@@ -140,14 +287,27 @@ let dragDepth = 0;
 function hasFilesInDrag(e: DragEvent) {
   return Array.from(e.dataTransfer?.types ?? []).includes("Files");
 }
+// While a dialog, the search palette, the tour or the lightbox is up, a drop
+// must not change the workspace behind it (a drop on the Open dialog used to
+// replace the workspace, and then the link being fetched replaced it again).
+// The drag is still accepted with "none" so the browser does not navigate
+// away to the dropped file.
+const modalOpen = computed(() => !!openMode.value || searchOpen.value || touring.value || !!lightbox.value.src);
+function refuseDrop(e: DragEvent): boolean {
+  if (!modalOpen.value) return false;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+  endDrag();
+  return true;
+}
 function onDragEnter(e: DragEvent) {
-  if (!hasFilesInDrag(e)) return;
+  if (!hasFilesInDrag(e) || refuseDrop(e)) return;
   e.preventDefault();
   dragDepth++;
   dragging.value = true;
 }
 function onDragOver(e: DragEvent) {
-  if (!hasFilesInDrag(e)) return;
+  if (!hasFilesInDrag(e) || refuseDrop(e)) return;
   e.preventDefault();
   if (hasFiles.value) dropZone.value = e.clientX > window.innerWidth / 2 ? "add" : "replace";
 }
@@ -155,38 +315,56 @@ function onDragLeave() {
   dragDepth = Math.max(0, dragDepth - 1);
   if (dragDepth === 0) dragging.value = false;
 }
+// Image slots in the document and the editor handle their own drops and stop
+// them from bubbling, so the page's drop handler never hears about them and
+// the overlay stayed up. Listening on window in the capture phase sees every
+// drop (and a drag cancelled with Esc, "dragend") before anything can stop it.
+function endDrag() {
+  dragDepth = 0;
+  dragging.value = false;
+}
 async function onDrop(e: DragEvent) {
-  if (!hasFilesInDrag(e)) return;
+  if (!hasFilesInDrag(e) || refuseDrop(e)) return;
   e.preventDefault();
   dragDepth = 0;
   dragging.value = false;
+  // decide before the await: the drop zone is where the pointer was released
+  const replace = !hasFiles.value || dropZone.value === "replace";
   const list = await ws.fromDataTransfer(e.dataTransfer!);
-  await ingest(list, !hasFiles.value || dropZone.value === "replace");
+  await ingest(list, replace);
 }
 
 // ----------------------------------------------------------- navigation ---
 function parseHash(): { path: string; hash: string } | null {
-  const h = location.hash;
-  if (!h.startsWith("#/")) return null;
-  const rest = h.slice(2);
-  const i = rest.indexOf("#");
-  const path = decodeURI(i >= 0 ? rest.slice(0, i) : rest);
-  const hash = i >= 0 ? decodeURIComponent(rest.slice(i + 1)) : "";
-  return { path, hash };
+  // per-segment decoding that never throws (a stray "%" used to raise "URI malformed")
+  return parseDocHash(location.hash);
 }
 function onHashChange() {
   const p = parseHash();
-  if (!p || !ws.has(p.path)) return;
+  if (!p) return;
+  if (!ws.has(p.path)) {
+    // a hand-edited or stale link: say so, and put the shown document's address back
+    if (!hasFiles.value) return;
+    toast("That file is not in this workspace");
+    if (ws.current.value) history.replaceState(null, "", docHash(ws.current.value));
+    return;
+  }
   if (p.path !== ws.current.value) {
     pendingHash.value = p.hash;
     ws.current.value = p.path;
   } else if (p.hash) docView.value?.scrollToHash(p.hash);
 }
 function navigate(path: string, hash: string) {
+  // chosen in the mobile drawer: the drawer (and the focused row) goes away,
+  // so focus moves to the document, as after the sample opens. Closed first,
+  // so focusDocument's nextTick waits for the drawer to be gone.
+  const fromDrawer = treeDrawer.value;
   treeDrawer.value = false;
+  if (fromDrawer) focusDocument();
+  revealDocument();
   if (path === ws.current.value) {
     if (hash) docView.value?.scrollToHash(hash);
-    history.pushState(null, "", `#/${encodeURI(path)}${hash ? "#" + encodeURIComponent(hash) : ""}`);
+    history.pushState(null, "", docHash(path, hash));
     return;
   }
   pendingHash.value = hash;
@@ -198,8 +376,13 @@ function openFromTree(path: string) {
   else downloadFile(path);
 }
 
-watch(ws.current, () => {
+watch(ws.current, (c) => {
   if (pendingHash.value === null) pendingHash.value = "";
+  // no document any more (last file removed, Close all): back to the default title
+  if (!c) {
+    docTitle.value = "";
+    headings.value = [];
+  }
 });
 
 function onRendered(r: Rendered, rep: LinkReport) {
@@ -220,7 +403,7 @@ function onRendered(r: Rendered, rep: LinkReport) {
 
 function goHeading(id: string) {
   docView.value?.scrollToHash(id);
-  if (ws.current.value) history.replaceState(null, "", `#/${encodeURI(ws.current.value)}#${encodeURIComponent(id)}`);
+  if (ws.current.value) history.replaceState(null, "", docHash(ws.current.value, id));
 }
 
 function stepDoc(dir: 1 | -1) {
@@ -240,6 +423,12 @@ watch(
   },
   { immediate: true },
 );
+// Switching files while editing: the preview shows the new file at once, and a
+// pending debounced update of the previous file's text must not land on it
+watch(ws.current, () => {
+  clearTimeout(renderTimer);
+  liveText.value = file.value?.text ?? "";
+});
 function onEdit(text: string) {
   if (!ws.current.value) return;
   ws.updateText(ws.current.value, text);
@@ -253,31 +442,21 @@ function onTopLine(line: number) {
   if (settings.syncScroll) docView.value?.scrollToLine(line);
 }
 
-function toggleTask(index: number, checked: boolean) {
+function toggleTask(line: number, checked: boolean, key: string) {
   const path = ws.current.value;
   const src = file.value?.text;
   if (!path || src == null) return;
-  const lines = src.split("\n");
-  let fence: string | null = null;
-  let n = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    const fm = /^\s*(`{3,}|~{3,})/.exec(l);
-    if (fm) {
-      if (!fence) fence = fm[1]!;
-      else if (l.trim().startsWith(fence)) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const m = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/.exec(l);
-    if (m && ++n === index) {
-      lines[i] = m[1] + (checked ? "x" : " ") + m[3] + l.slice(m[0].length);
-      const text = lines.join("\n");
-      ws.updateText(path, text);
-      liveText.value = text;
-      return;
-    }
+  // the preview names the source line and a fingerprint of it; while typing the
+  // preview lags by the render debounce, so the fingerprint finds the task if lines moved
+  const text = toggleTaskLine(src, line, checked, key || undefined);
+  if (text == null) {
+    clearTimeout(renderTimer);
+    liveText.value = src;
+    toast("The preview was out of date; try again");
+    return;
   }
+  ws.updateText(path, text);
+  liveText.value = text;
 }
 
 async function onEditorImage(f: File, insert: (md: string) => void) {
@@ -289,12 +468,12 @@ async function onEditorImage(f: File, insert: (md: string) => void) {
   await ws.addImage(path, f);
   const rel = relativeTo(ws.current.value ?? "", path);
   insert(`![${stem(base)}](${rel.includes(" ") ? `<${rel}>` : rel})`);
-  toast(`Image saved as ${rel}`);
+  toast(`Image saved as ${displayText(rel)}`);
 }
 
 async function addImageAt(path: string, f: File) {
   await ws.addImage(path, f);
-  toast(`Added ${basename(path)}`);
+  toast(`Added ${displayText(basename(path))}`);
 }
 
 // ---------------------------------------------------------------- export ---
@@ -308,23 +487,57 @@ function downloadCurrent() {
   downloadFile(ws.current.value);
   ws.markClean([ws.current.value]);
 }
+function reloadPage() {
+  // a reload starts from what was saved on this device; edits not downloaded
+  // would be gone, so the usual question comes first
+  const n = ws.dirtyCount.value;
+  if (n && !confirm(`${n} edited file${n === 1 ? " has" : "s have"} not been downloaded. Reload anyway? Your edits will be lost.`)) return;
+  window.location.reload();
+}
 async function downloadZip() {
   const blob = await ws.zipAll();
   ws.download(`${(ws.label.value || "mdview").replace(/[^\w.\- ]+/g, "_")}.zip`, blob);
   ws.markClean();
 }
+/**
+ * While editing, the preview trails the editor by ~120 ms. Print and export
+ * catch up first: the pending update is applied now and the new render
+ * awaited, so the last keystrokes are in the output.
+ */
+function flushPreviewSync(): boolean {
+  if (!editing.value) return false;
+  clearTimeout(renderTimer);
+  const t = file.value?.text ?? "";
+  if (liveText.value === t) return false;
+  liveText.value = t;
+  return true;
+}
+async function flushPreview() {
+  // the preview's render watcher runs in the flush after the text changes
+  if (flushPreviewSync()) await nextTick();
+  // whether or not a flush was needed, math and diagrams may still be
+  // hydrating; wait for that (a newer render takes over), but not forever
+  const settled = docView.value?.whenSettled();
+  if (settled) await Promise.race([settled, new Promise<void>((done) => setTimeout(done, 5000))]);
+}
+// the browser's own print (menu, ⌘P elsewhere) gives no time to wait: the
+// synchronous part is all that can run before the snapshot
+const onBeforePrint = () => flushPreviewSync();
+
 async function exportHtml() {
+  await flushPreview();
   const article = docView.value?.root?.parentElement;
   if (!article) return;
   const { buildStandaloneHtml } = await import("~/utils/md/exportHtml");
-  const html = await buildStandaloneHtml(article, { title: docTitle.value || "Document", userCss: css.value, dark: false });
+  const html = await buildStandaloneHtml(article, { title: docTitle.value || "Document", userCss: css.value, dark: false, path: ws.current.value ?? undefined, remoteImages: settings.remoteImages });
   ws.download(`${stem(ws.current.value ?? "document")}.html`, new Blob([html], { type: "text/html;charset=utf-8" }));
 }
-function printDoc() {
+async function printDoc() {
+  await flushPreview();
   window.print();
 }
 async function closeAll() {
-  if (ws.dirtyCount.value && !confirm(`${ws.dirtyCount.value} edited file${ws.dirtyCount.value === 1 ? " has" : "s have"} not been downloaded. Close everything anyway?`)) return;
+  if (!ws.confirmDiscard("Close everything anyway? Your edits will be lost.")) return;
   editing.value = false;
   await ws.closeAll();
   toast("Workspace closed and forgotten on this device");
@@ -332,6 +545,9 @@ async function closeAll() {
 
 // -------------------------------------------------------------- keyboard ---
 function onKey(e: KeyboardEvent) {
+  // While a modal (tour, lightbox, search, Open dialog) is up, app shortcuts
+  // would act on the page behind it; only Esc passes, for the modal to handle.
+  if (modalOpen.value && e.key !== "Escape") return;
   const mod = e.metaKey || e.ctrlKey;
   const typing = (e.target as HTMLElement).closest?.("input, textarea, select, .cm-editor, [contenteditable]");
   const key = e.key.toLowerCase();
@@ -343,21 +559,124 @@ function onKey(e: KeyboardEvent) {
     pickFiles();
   } else if (mod && key === "e" && file.value) {
     e.preventDefault();
+    // closing the editor from inside it removes the focused element: hand
+    // focus to the Edit/Preview button instead of letting it fall to <body>
+    const fromEditor = editing.value && !!(e.target as HTMLElement).closest?.(".cm-editor");
+    // on phones the drawer would cover the editor it opens
+    if (drawerSheet.value) treeDrawer.value = false;
     editing.value = !editing.value;
+    if (fromEditor) nextTick(() => editButton.value?.focus());
+  } else if (mod && key === "p" && file.value) {
+    // print through the app so the preview catches up with the editor first
+    e.preventDefault();
+    printDoc();
   } else if (mod && key === "s" && file.value) {
     e.preventDefault();
     downloadCurrent();
   } else if (mod && e.key === "\\") {
     e.preventDefault();
-    settings.showTree = !settings.showTree;
+    toggleTree();
   } else if (!typing && e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
     e.preventDefault();
     stepDoc(e.key === "ArrowDown" ? 1 : -1);
+  } else if (e.key === "Escape" && (e.defaultPrevented || modalOpen.value)) {
+    // One Esc closes one layer. A menu stops its own Esc; a dialog, the
+    // search palette, the tour or the lightbox handles it itself, so the
+    // Settings panel or the drawer underneath stays open.
+    return;
+  } else if (e.key === "Escape" && treeDrawer.value && drawerEl()?.contains(e.target as Node)) {
+    // like Settings: Esc from anywhere in the drawer, its Filter field included
+    closeDrawer();
+  } else if (e.key === "Escape" && panel.value && settingsBox.value?.contains(e.target as Node)) {
+    // Esc leaves Settings from any of its fields too. Blurring first fires the
+    // field's change event, so a value typed but not yet committed is kept.
+    (e.target as HTMLElement).blur?.();
+    closeSettings();
   } else if (e.key === "Escape" && !typing) {
-    if (panel.value) panel.value = null;
-    else if (treeDrawer.value) treeDrawer.value = false;
+    if (panel.value) closeSettings();
+    else if (treeDrawer.value) closeDrawer();
   }
 }
+
+// The header button and ⌘\ do the same: on wide screens the file list is a
+// column whose visibility is a saved setting; below lg it is a drawer that
+// opens over the document and must not change that saved setting.
+const wide = ref(true);
+let wideQuery: MediaQueryList | null = null;
+const onWide = () => {
+  wide.value = !!wideQuery?.matches;
+  if (wide.value) treeDrawer.value = false;
+};
+// Below 640 px Settings covers the whole screen, so the drawer would open
+// unseen underneath it: there, one sheet at a time
+const phone = () => typeof window !== "undefined" && window.matchMedia("(max-width: 639px)").matches;
+// While a sheet covers the document on a small screen (the drawer below lg,
+// Settings below 640 px), what is behind it is inert: Tab and screen-reader
+// swipes stay in the sheet. The header stays usable (its toggles close them).
+const isPhone = ref(false);
+let phoneQuery: MediaQueryList | null = null;
+const onPhone = () => (isPhone.value = !!phoneQuery?.matches);
+const drawerSheet = computed(() => treeDrawer.value && !wide.value);
+const settingsSheet = computed(() => !!panel.value && isPhone.value);
+const drawerEl = () => document.querySelector<HTMLElement>("aside[data-tour=tree]");
+// the drawer's contents are gone once it closes: focus goes back to the button that opened it
+function closeDrawer() {
+  treeDrawer.value = false;
+  nextTick(() => treeButton.value?.focus());
+}
+function toggleTree() {
+  if (wide.value) {
+    settings.showTree = !settings.showTree;
+    return;
+  }
+  if (treeDrawer.value) {
+    // closing from inside it (⌘\ with focus in the list) must not drop focus to <body>
+    if (drawerEl()?.contains(document.activeElement)) closeDrawer();
+    else treeDrawer.value = false;
+    return;
+  }
+  treeDrawer.value = true;
+  if (phone()) panel.value = null;
+  // focus moves into the drawer that just opened
+  nextTick(() => document.querySelector<HTMLElement>("aside[data-tour=tree] button.row-main, aside[data-tour=tree] input")?.focus());
+}
+function openSettings() {
+  if (phone()) treeDrawer.value = false;
+  panel.value = "style";
+}
+
+// Settings take focus when they open and give it back to their button when
+// they close, so keyboard users are not left on <body>
+const settingsBox = ref<HTMLElement | null>(null);
+const settingsButton = ref<HTMLElement | null>(null);
+function closeSettings() {
+  const inside = settingsBox.value?.contains(document.activeElement);
+  panel.value = null;
+  if (inside || document.activeElement === document.body) nextTick(() => settingsButton.value?.focus());
+}
+// When a sheet change leaves focus inside something that has just become
+// inert (rotating the phone with both sheets open puts the drawer under
+// Settings), focus moves into the sheet now on top
+watch(
+  () => [drawerSheet.value, settingsSheet.value] as const,
+  async () => {
+    await nextTick();
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || !a.closest("[inert]")) return;
+    if (settingsSheet.value) settingsBox.value?.querySelector<HTMLElement>("[role=tab][aria-selected=true], button")?.focus();
+    else if (drawerSheet.value) drawerEl()?.querySelector<HTMLElement>("input, button")?.focus();
+    else scroller.value?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
+watch(
+  () => !!panel.value,
+  async (open) => {
+    if (!open) return;
+    await nextTick();
+    settingsBox.value?.querySelector<HTMLElement>("[role=tab][aria-selected=true], button, select, input")?.focus();
+  },
+);
 
 function onPaste(e: ClipboardEvent) {
   const typing = (e.target as HTMLElement).closest?.("input, textarea, .cm-editor, [contenteditable], dialog");
@@ -384,7 +703,10 @@ onMounted(async () => {
     pendingHash.value = p.hash;
     ws.current.value = p.path;
   } else if (ws.current.value) {
-    history.replaceState(null, "", `#/${encodeURI(ws.current.value)}`);
+    // a shared or old link to a file this workspace does not have: say so
+    // instead of silently showing another document
+    if (p?.path) toast("That file is not in this workspace");
+    history.replaceState(null, "", docHash(ws.current.value));
   }
   // ?url=… opens a link directly, so a document can be shared as an mdview link
   const params = new URLSearchParams(location.search);
@@ -401,12 +723,27 @@ onMounted(async () => {
   window.addEventListener("popstate", onHashChange);
   window.addEventListener("keydown", onKey);
   window.addEventListener("paste", onPaste);
+  phoneQuery = window.matchMedia("(max-width: 639px)");
+  phoneQuery.addEventListener("change", onPhone);
+  onPhone();
+  wideQuery = window.matchMedia("(min-width: 1024px)");
+  wideQuery.addEventListener("change", onWide);
+  onWide();
+  window.addEventListener("beforeprint", onBeforePrint);
+  window.addEventListener("drop", endDrag, true);
+  window.addEventListener("dragend", endDrag, true);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("hashchange", onHashChange);
   window.removeEventListener("popstate", onHashChange);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("paste", onPaste);
+  wideQuery?.removeEventListener("change", onWide);
+  phoneQuery?.removeEventListener("change", onPhone);
+  window.removeEventListener("beforeprint", onBeforePrint);
+  window.removeEventListener("drop", endDrag, true);
+  window.removeEventListener("dragend", endDrag, true);
+  cancelOpenUrl();
 });
 
 const missingCount = computed(() => report.value?.missingImages.length ?? 0);
@@ -456,7 +793,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
 
 <template>
   <div class="flex h-dvh flex-col" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
-    <input ref="fileInput" type="file" multiple class="hidden" accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.qmd,.rmd,.txt,.zip,image/*" @change="onFileInput" />
+    <input ref="fileInput" type="file" multiple class="hidden" accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.qmd,.rmd,.txt,.zip,image/*,.svg,.svgz" @change="onFileInput" />
     <input ref="folderInput" type="file" class="hidden" webkitdirectory multiple @change="onFileInput" />
 
     <!-- Header -->
@@ -465,13 +802,11 @@ function onSearchPick(path: string, line: number | null, query: string) {
         v-if="hasFiles"
         type="button"
         class="btn btn-icon"
-        :aria-pressed="settings.showTree"
+        ref="treeButton"
+        :aria-pressed="wide ? settings.showTree : treeDrawer"
         aria-label="Toggle file list (⌘\)"
         title="File list (⌘\)"
-        @click="
-          treeDrawer = !treeDrawer;
-          settings.showTree = !settings.showTree;
-        "
+        @click="toggleTree"
       >
         <Icon name="sidebar" />
       </button>
@@ -514,7 +849,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <button type="button" class="btn" data-tour="search" aria-label="Search (⌘K)" title="Search (⌘K)" @click="searchOpen = true">
             <Icon name="search" /><span class="kbd hidden lg:inline">⌘K</span>
           </button>
-          <button v-if="file" type="button" class="btn" data-tour="edit" :aria-pressed="editing" title="Edit (⌘E)" @click="editing = !editing">
+          <button v-if="file" ref="editButton" type="button" class="btn" data-tour="edit" :aria-pressed="editing" title="Edit (⌘E)" @click="editing = !editing">
             <Icon :name="editing ? 'eye' : 'edit'" /><span class="hidden sm:inline">{{ editing ? "Preview" : "Edit" }}</span>
           </button>
           <UiMenu v-if="file" label="Export" align="right" data-tour="export">
@@ -531,7 +866,16 @@ function onSearchPick(path: string, line: number | null, query: string) {
           </UiMenu>
         </template>
 
-        <button type="button" class="btn btn-icon" data-tour="style" :aria-pressed="!!panel" aria-label="Style and settings" title="Style and settings" @click="panel = panel ? null : 'style'">
+        <button
+          ref="settingsButton"
+          type="button"
+          class="btn btn-icon"
+          data-tour="style"
+          :aria-pressed="!!panel"
+          aria-label="Style and settings"
+          title="Style and settings"
+          @click="panel ? closeSettings() : openSettings()"
+        >
           <Icon name="style" />
         </button>
         <UiMenu label="Help" align="right" data-tour="help">
@@ -566,6 +910,8 @@ function onSearchPick(path: string, line: number | null, query: string) {
         <aside
           v-if="settings.showTree || treeDrawer"
           data-tour="tree"
+          aria-label="Files"
+          :inert="settingsSheet || undefined"
           class="no-print pane border-line z-20 w-[264px] flex-none border-r"
           :class="treeDrawer ? 'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:shadow-xl' : 'max-lg:hidden'"
         >
@@ -576,7 +922,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
         </aside>
         <div v-if="treeDrawer" class="no-print fixed inset-0 z-10 bg-black/20 lg:hidden" @click="treeDrawer = false" />
 
-        <main class="flex min-w-0 flex-1">
+        <main class="flex min-w-0 flex-1" :inert="drawerSheet || settingsSheet || undefined">
           <div v-if="editing && file" class="no-print border-line min-w-0 flex-1 border-r" :class="settings.editLayout === 'editor' ? '' : 'md:max-w-[50%]'">
             <ClientOnly>
               <EditorPane :path="file.path" :text="file.text ?? ''" :dark="dark" @change="onEdit" @top-line="onTopLine" @image="onEditorImage" />
@@ -586,6 +932,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
             v-show="!(editing && settings.editLayout === 'editor')"
             ref="scroller"
             data-scroller
+            tabindex="-1"
             data-tour="doc"
             class="print-root scroll-thin min-w-0 flex-1 overflow-y-auto"
             :class="{ 'max-md:hidden': editing }"
@@ -608,6 +955,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
                 :note-text="noteText"
                 :version="version"
                 @navigate="navigate"
+                @broken-link="(m: string) => toast(displayText(m, 120))"
                 @download="downloadFile"
                 @image="(src: string, alt: string) => (lightbox = { src, alt })"
                 @add-image="addImageAt"
@@ -625,7 +973,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           </div>
         </main>
 
-        <aside v-if="file && settings.showOutline && !editing && !panel" data-tour="outline" class="no-print pane border-line hidden w-[248px] flex-none border-l xl:block">
+        <aside v-if="file && settings.showOutline && !editing && !panel" data-tour="outline" aria-label="On this page" class="no-print pane border-line hidden w-[248px] flex-none border-l xl:block">
           <OutlinePanel :headings="headings" :scroller="scroller" :words="words" :version="renderTick" @go="goHeading" />
         </aside>
       </template>
@@ -644,8 +992,8 @@ function onSearchPick(path: string, line: number | null, query: string) {
         />
       </main>
 
-      <div v-if="panel" class="no-print z-20 w-[360px] flex-none max-sm:absolute max-sm:inset-0 max-sm:w-auto">
-        <SettingsPanel :tab="panel" @close="panel = null" @tab="(t: 'style' | 'syntax' | 'view') => (panel = t)" @toast="toast" />
+      <div v-if="panel" ref="settingsBox" class="no-print z-20 w-[360px] flex-none max-sm:absolute max-sm:inset-0 max-sm:w-auto">
+        <SettingsPanel :tab="panel" @close="closeSettings" @tab="(t: 'style' | 'syntax' | 'view') => (panel = t)" @toast="toast" />
       </div>
     </div>
 
@@ -666,11 +1014,24 @@ function onSearchPick(path: string, line: number | null, query: string) {
     <div v-if="ws.status.busy" class="no-print toast fixed bottom-5 left-1/2 z-50 -translate-x-1/2" role="status">Reading files…</div>
     <div class="no-print fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2" aria-live="polite">
       <div v-for="t in toasts" :key="t.id" class="toast">{{ t.text }}</div>
-      <div v-if="ws.storageError.value" class="toast">{{ ws.storageError.value }}</div>
+      <div v-if="ws.storageError.value && ws.storageError.value !== dismissedStorage" class="toast">
+        {{ ws.storageError.value }}
+        <button type="button" class="ul ml-2" @click="dismissedStorage = ws.storageError.value">Dismiss</button>
+      </div>
+      <!-- another tab saved newer work: this tab stops saving until it reloads -->
+      <div v-if="ws.staleTab.value" class="toast" role="alert">
+        This workspace was changed in another tab, so this tab no longer saves.
+        <template v-if="ws.dirtyCount.value">Download your edits first, then reload.</template>
+        <template v-else>Reload to see the latest.</template>
+        <span class="mt-1.5 flex gap-3">
+          <button v-if="ws.dirtyCount.value" type="button" class="ul" @click="downloadZip">All files as zip</button>
+          <button type="button" class="ul" @click="reloadPage">Reload</button>
+        </span>
+      </div>
     </div>
 
     <SearchPalette :open="searchOpen" :paths="ws.mdPaths.value" :text-of="textOf" @close="searchOpen = false" @pick="onSearchPick" />
-    <OpenDialog :mode="openMode" :busy="remote.busy" :progress="remote.progress" :error="remote.error" @close="openMode = null" @url="openUrl" @paste="openPasted" />
+    <OpenDialog :mode="openMode" :busy="remote.busy" :progress="remote.progress" :error="remote.error" @close="closeOpenDialog" @url="(u: string) => openUrl(u, 'dialog')" @paste="openPasted" />
     <QuickTour :open="touring" @close="touring = false" />
     <ImageLightbox :src="lightbox.src" :alt="lightbox.alt" @close="lightbox = { src: null, alt: '' }" />
   </div>

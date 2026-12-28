@@ -1,18 +1,14 @@
 <script setup lang="ts">
 // Folder tree of the workspace. Markdown files open; images open in the
 // lightbox; other files download.
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { isImage, isMarkdown } from "~/utils/md/paths";
+import type { TreeNode } from "./TreeBranch.vue";
 
 const props = defineProps<{ paths: string[]; current: string | null; dirty: Set<string> }>();
 const emit = defineEmits<{ open: [path: string]; remove: [path: string] }>();
 
-interface Node {
-  name: string;
-  path: string;
-  folder: boolean;
-  children: Node[];
-}
+type Node = TreeNode;
 
 const filter = ref("");
 const collapsed = ref(new Set<string>());
@@ -78,6 +74,26 @@ watch(
   },
 );
 
+const isOpen = (path: string) => !!filter.value.trim() || !collapsed.value.has(path);
+
+// Removing a row removes the focused × with it. Once the file is really gone
+// (a cancelled confirm leaves it, and focus stays on ×), focus moves to the
+// row now in its place, the one before it if it was last, or the filter
+// field when the list is empty.
+const filterInput = ref<HTMLInputElement | null>(null);
+const listBox = ref<HTMLElement | null>(null);
+const rowButtons = () => Array.from(listBox.value?.querySelectorAll<HTMLButtonElement>("button.row-main") ?? []);
+async function remove(path: string) {
+  const index = rowButtons().findIndex((b) => b.dataset.path === path);
+  emit("remove", path);
+  // the new file list reaches this component on the next render
+  await nextTick();
+  if (props.paths.includes(path)) return; // cancelled: focus is still on ×
+  const rows = rowButtons();
+  const target = rows[Math.min(Math.max(index, 0), rows.length - 1)] ?? filterInput.value ?? listBox.value;
+  target?.focus();
+}
+
 const hiddenCount = computed(() => props.paths.filter((p) => !isMarkdown(p) && !isImage(p)).length);
 const mdCount = computed(() => props.paths.filter(isMarkdown).length);
 </script>
@@ -85,90 +101,38 @@ const mdCount = computed(() => props.paths.filter(isMarkdown).length);
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <div class="px-3 pt-3 pb-2">
-      <input v-model="filter" class="field h-[30px] text-[13px]" type="search" placeholder="Filter files" aria-label="Filter files" />
+      <!-- Esc in a search field clears it natively without an input event, so
+           v-model missed it (on phones the same Esc also closes the drawer):
+           the model is cleared explicitly, and the "search" event catches the
+           browser's own clear button -->
+      <input
+        ref="filterInput"
+        v-model="filter"
+        @keydown.esc="filter = ''"
+        @search="filter = ($event.target as HTMLInputElement).value"
+        class="field h-[30px] text-[13px]" type="search" placeholder="Filter files" aria-label="Filter files" />
     </div>
-    <nav class="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Files">
-      <ul role="tree" class="text-[13.5px]">
-        <li v-for="r in rows" :key="r.node.path + (r.node.folder ? '/' : '')" role="treeitem" :aria-expanded="r.node.folder ? !collapsed.has(r.node.path) : undefined" :aria-selected="r.node.path === current">
-          <button
-            type="button"
-            class="tree-row group"
-            :class="{ active: r.node.path === current, muted: !r.node.folder && !isMarkdown(r.node.path) }"
-            :style="{ paddingLeft: 8 + r.depth * 14 + 'px' }"
-            :title="r.node.path"
-            @click="r.node.folder ? toggle(r.node.path) : emit('open', r.node.path)"
-          >
-            <Icon v-if="r.node.folder" :name="collapsed.has(r.node.path) && !filter ? 'folder' : 'folderOpen'" :size="15" class="text-muted" />
-            <Icon v-else :name="isMarkdown(r.node.path) ? 'md' : isImage(r.node.path) ? 'image' : 'file'" :size="15" class="text-muted" />
-            <span class="min-w-0 flex-1 truncate text-left">{{ r.node.name }}</span>
-            <span v-if="dirty.has(r.node.path)" class="dirty-dot" title="Edited, not downloaded yet" />
-            <span
-              v-if="!r.node.folder"
-              role="button"
-              tabindex="-1"
-              class="remove"
-              :aria-label="`Close ${r.node.name}`"
-              title="Remove from workspace"
-              @click.stop="emit('remove', r.node.path)"
-            >
-              <Icon name="x" :size="13" />
-            </span>
-          </button>
-        </li>
-      </ul>
+    <!-- Nested lists of buttons (TreeBranch): the folder structure is in the
+         semantics, without tree roles that would promise arrow-key navigation.
+         The surrounding <aside> is the "Files" landmark. -->
+    <div ref="listBox" tabindex="-1" class="scroll-thin outline-none min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <TreeBranch
+        class="text-[13.5px]"
+        label="Workspace files"
+        :nodes="tree"
+        :depth="0"
+        :current="current"
+        :dirty="dirty"
+        :is-open="isOpen"
+        @toggle="toggle"
+        @open="(p: string) => emit('open', p)"
+        @remove="remove"
+      />
       <p v-if="rows.length === 0" class="text-muted px-3 py-4 text-[13px]">No files match.</p>
-    </nav>
+    </div>
     <div class="border-line text-muted flex items-center justify-between gap-2 border-t px-4 py-2 text-[12px]">
       <span>{{ mdCount }} document{{ mdCount === 1 ? "" : "s" }}</span>
       <button v-if="hiddenCount" type="button" class="ul" @click="showAll = !showAll">{{ showAll ? "Hide" : "Show" }} {{ hiddenCount }} other</button>
     </div>
   </div>
 </template>
-
-<style scoped>
-.tree-row {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 7px;
-  height: 29px;
-  padding-right: 6px;
-  border-radius: 6px;
-  color: var(--body);
-}
-.tree-row:hover {
-  background: var(--chip);
-  color: var(--ink);
-}
-.tree-row.active {
-  background: var(--chip-on);
-  color: var(--ink);
-  font-weight: 500;
-}
-.tree-row.muted {
-  color: var(--muted);
-}
-.dirty-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: none;
-}
-.remove {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  color: var(--muted);
-}
-.remove:hover {
-  background: var(--chip-on);
-  color: var(--ink);
-}
-.tree-row:hover .remove {
-  display: inline-flex;
-}
-</style>

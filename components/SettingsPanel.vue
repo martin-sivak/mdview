@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Style, syntax and view settings in one side panel.
-import { computed, ref } from "vue";
-import { ELEMENTS, FONTS, PRESETS, PROPS, parseStyleFile, presetById, styleFile, type Prop } from "~/utils/md/styles";
+import { computed, nextTick, ref, watch } from "vue";
+import { ELEMENTS, FONTS, PRESETS, PROPS, parseStyleFile, presetById, safeValue, styleFile, type Prop } from "~/utils/md/styles";
 import { FEATURES, PROFILES, type Feature, type ProfileId } from "~/utils/md/parser";
 import { renderMarkdown } from "~/utils/md/render";
 
@@ -10,6 +10,20 @@ const emit = defineEmits<{ close: []; tab: [t: "style" | "syntax" | "view"]; toa
 
 const { settings, features, mergedStyles } = useSettings();
 const colorMode = useColorMode();
+
+// ----------------------------------------------------------------- tabs ---
+// A tablist: one tab in the Tab order, arrows/Home/End move between them
+// (activating as they go, the sections are cheap to switch)
+const TABS = ["style", "syntax", "view"] as const;
+const uid = useId();
+function onTabKey(e: KeyboardEvent) {
+  const i = TABS.indexOf(props.tab);
+  const next = e.key === "ArrowRight" ? (i + 1) % TABS.length : e.key === "ArrowLeft" ? (i + TABS.length - 1) % TABS.length : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+  if (next < 0) return;
+  e.preventDefault();
+  emit("tab", TABS[next]!);
+  nextTick(() => document.getElementById(`${uid}-tab-${TABS[next]}`)?.focus());
+}
 
 // ---------------------------------------------------------------- style ---
 const selected = ref("document");
@@ -27,8 +41,21 @@ function value(prop: Prop): string {
 function presetValue(prop: Prop): string {
   return presetById(settings.preset).styles[selected.value]?.[prop] ?? "";
 }
+// A value the stylesheet would drop (see safeValue) is not stored silently:
+// the field says why, and keeps what was there before.
+const invalid = ref<Partial<Record<Prop, string>>>({});
+watch(selected, () => (invalid.value = {}));
 function setValue(prop: Prop, v: string) {
   const id = selected.value;
+  if (v && safeValue(v) === null) {
+    invalid.value = { ...invalid.value, [prop]: v.length > 200 ? "Too long (200 characters at most)" : "Not allowed here: use plain CSS values such as 1.2em, #333 or var(--x), without ; { } \\ url() or links" };
+    return;
+  }
+  if (invalid.value[prop]) {
+    const rest = { ...invalid.value };
+    delete rest[prop];
+    invalid.value = rest;
+  }
   const cur = { ...(settings.styles[id] ?? {}) };
   if (v) cur[prop] = v;
   else delete cur[prop];
@@ -99,18 +126,32 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
 <template>
   <aside class="pane border-line flex h-full w-full flex-col border-l" aria-label="Settings">
     <div class="border-line flex items-center gap-1 border-b px-3 py-2">
-      <button v-for="t in ['style', 'syntax', 'view'] as const" :key="t" type="button" class="btn" :class="{ on: props.tab === t }" @click="emit('tab', t)">
-        {{ t === "style" ? "Style" : t === "syntax" ? "Syntax" : "View" }}
-      </button>
+      <div role="tablist" aria-label="Settings sections" class="flex gap-1" @keydown="onTabKey">
+        <button
+          v-for="t in TABS"
+          :id="`${uid}-tab-${t}`"
+          :key="t"
+          type="button"
+          role="tab"
+          class="btn"
+          :class="{ on: props.tab === t }"
+          :aria-selected="props.tab === t"
+          :aria-controls="`${uid}-panel`"
+          :tabindex="props.tab === t ? 0 : -1"
+          @click="emit('tab', t)"
+        >
+          {{ t === "style" ? "Style" : t === "syntax" ? "Syntax" : "View" }}
+        </button>
+      </div>
       <button type="button" class="btn btn-icon ml-auto" aria-label="Close settings" @click="emit('close')"><Icon name="x" /></button>
     </div>
 
     <!-- STYLE -->
-    <div v-if="props.tab === 'style'" class="scroll-thin min-h-0 flex-1 overflow-y-auto">
+    <div v-if="props.tab === 'style'" class="scroll-thin min-h-0 flex-1 overflow-y-auto" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-style`">
       <section class="px-4 pt-4">
         <h3 class="pane-title mb-2">Preset</h3>
         <div class="grid grid-cols-3 gap-1.5">
-          <button v-for="p in PRESETS" :key="p.id" type="button" class="preset" :class="{ on: settings.preset === p.id }" @click="settings.preset = p.id">
+          <button v-for="p in PRESETS" :key="p.id" type="button" class="preset" :class="{ on: settings.preset === p.id }" :aria-pressed="settings.preset === p.id" @click="settings.preset = p.id">
             {{ p.label }}
           </button>
         </div>
@@ -156,10 +197,10 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
                 :aria-label="`${PROPS[p].label} picker`"
                 @input="setValue(p, ($event.target as HTMLInputElement).value)"
               />
-              <input :id="`p-${p}`" class="field" :value="value(p)" :placeholder="presetValue(p) || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
+              <input :id="`p-${p}`" class="field" :aria-invalid="!!invalid[p]" :aria-describedby="invalid[p] ? `p-${p}-err` : undefined" :value="value(p)" :placeholder="presetValue(p) || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
             </template>
             <template v-else>
-              <input :id="`p-${p}`" class="field" :value="value(p)" :placeholder="presetValue(p) || PROPS[p].placeholder || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
+              <input :id="`p-${p}`" class="field" :aria-invalid="!!invalid[p]" :aria-describedby="invalid[p] ? `p-${p}-err` : undefined" :value="value(p)" :placeholder="presetValue(p) || PROPS[p].placeholder || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
             </template>
             <button v-if="value(p)" type="button" class="btn btn-icon h-7 w-7" :aria-label="`Reset ${PROPS[p].label}`" title="Reset" @click="setValue(p, '')"><Icon name="reset" :size="14" /></button>
           </div>
@@ -171,6 +212,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
             aria-label="Custom font"
             @change="setValue(p, ($event.target as HTMLInputElement).value.trim())"
           />
+          <p v-if="invalid[p]" :id="`p-${p}-err`" class="col-start-2 text-[12px] leading-snug text-[var(--c-caution,#cf222e)]" role="alert">{{ invalid[p] }}</p>
         </div>
         <button v-if="overridden(selected)" type="button" class="ul text-muted text-[12.5px]" @click="resetElement">Reset {{ element.label.toLowerCase() }}</button>
       </section>
@@ -183,7 +225,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     </div>
 
     <!-- SYNTAX -->
-    <div v-else-if="props.tab === 'syntax'" class="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-4">
+    <div v-else-if="props.tab === 'syntax'" class="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-4" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-syntax`">
       <h3 class="pane-title mb-2">Flavour</h3>
       <div class="space-y-1">
         <label v-for="id in profileIds" :key="id" class="flavour" :class="{ on: settings.profile === id }">
@@ -211,11 +253,11 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     </div>
 
     <!-- VIEW -->
-    <div v-else class="scroll-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-[13.5px]">
+    <div v-else class="scroll-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-[13.5px]" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-view`">
       <section>
         <h3 class="pane-title mb-2">Theme</h3>
         <div class="flex gap-1.5">
-          <button v-for="m in ['system', 'light', 'dark']" :key="m" type="button" class="preset flex-1" :class="{ on: colorMode.preference === m }" @click="colorMode.preference = m">
+          <button v-for="m in ['system', 'light', 'dark']" :key="m" type="button" class="preset flex-1" :class="{ on: colorMode.preference === m }" :aria-pressed="colorMode.preference === m" @click="colorMode.preference = m">
             {{ m[0]!.toUpperCase() + m.slice(1) }}
           </button>
         </div>
@@ -230,7 +272,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
         <h3 class="pane-title mb-2">Privacy</h3>
         <label class="feature items-start">
           <input v-model="settings.remoteImages" type="checkbox" class="check mt-0.5" />
-          <span>Load images from other websites<span class="text-muted block text-[12px]">Off: they show as placeholders until clicked, so opening a document does not tell other sites you read it.</span></span>
+          <span>Load images from other websites<span class="text-muted block text-[12px]">Off (the default): they show as placeholders until clicked, so opening a document does not tell other sites you read it.</span></span>
         </label>
       </section>
     </div>

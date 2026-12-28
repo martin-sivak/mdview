@@ -17,7 +17,10 @@ export interface Split {
   lineOffset: number;
 }
 
-const YAML_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+// the body group is optional: `---` straight after `---` is empty front matter
+const YAML_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+/** A first line like `title:` or `tags: [a]`: meant as front matter even if the YAML is broken */
+const LOOKS_LIKE_KEY = /^[\w"'][\w .'"-]*:(?:\s|$)/;
 const TOML_RE = /^\+\+\+[ \t]*\r?\n([\s\S]*?)\r?\n\+\+\+[ \t]*(?:\r?\n|$)/;
 
 export function splitFrontMatter(src: string): Split {
@@ -28,19 +31,22 @@ export function splitFrontMatter(src: string): Split {
   ] as const) {
     const m = re.exec(text);
     if (!m) continue;
-    const raw = m[1]!;
+    const raw = m[1] ?? "";
     let data: Record<string, unknown> | null = null;
     let error: string | undefined;
     try {
       const v = format === "yaml" ? parseYaml(raw, { maxAliasCount: 100 }) : parseToml(raw);
       data = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+      if (v == null && !raw.trim()) data = {};
       if (!data) error = "Front matter is not a key-value map";
     } catch (e) {
       error = (e as Error).message.split("\n")[0];
     }
     // a YAML block that does not parse as a map is most likely a thematic break
-    // followed by a setext heading, not front matter: leave it in the body
-    if (format === "yaml" && !data) continue;
+    // followed by a setext heading, not front matter: leave it in the body,
+    // unless it starts like front matter (`key: …`) and is just broken YAML
+    const first = raw.split("\n").find((l) => l.trim())?.trim() ?? "";
+    if (format === "yaml" && !data && !LOOKS_LIKE_KEY.test(first)) continue;
     return {
       frontMatter: { format, raw, data, error },
       body: text.slice(m[0].length),
