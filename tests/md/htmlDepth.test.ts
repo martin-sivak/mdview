@@ -217,3 +217,16 @@ describe("round 11: where the browser itself nests, the limit still holds", () =
     expect(max).toBeLessThanOrEqual(130);
   });
 });
+
+describe("round 13: elements closed by their own end tag stop counting toward the backstop", () => {
+  it("8,000 <details> blocks split across markdown blocks stay HTML", () => {
+    const h = raw("<details><summary>Q</summary>\n\nA **md**.\n\n</details>\n\n".repeat(8000) + "END <kbd>LAST</kbd>\n");
+    expect(h).not.toContain("&lt;");
+    expect(h).toMatch(/<\/details>\s*<p[^>]*>END <kbd>LAST<\/kbd><\/p>\s*$/);
+  });
+  it("a long mixed document with a <details> per section stays HTML", () => {
+    const unit =
+      "## Heading\n\nSome *text* with **bold**, `code`, a [link](http://x.y) and <kbd>K</kbd>.\n\n- item one\n- item two\n  - nested\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```js\nlet x = 1;\n```\n\n<details><summary>More</summary>\n\nHidden **md**.\n\n</details>\n\n";
+    expect(raw(unit.repeat(6000))).not.toContain("&lt;details");
+  });
+});

@@ -278,3 +278,80 @@ describe("round 12 security: formatting the parser reopens stays bounded (N10)",
     expect(raw("<b>bold\n\nstill</b> done\n\n".repeat(3000))).not.toContain("&lt;");
   });
 });
+
+describe("round 13: the model's shortcuts change nothing", () => {
+  // markdown the model skips (balanced inline markup, markdown's own blocks read only when needed)
+  // must leave every decision as reading it all would: random mixes of markdown and broken HTML
+  const frags = [
+    "# h\n\n",
+    "para *em* **b** `c` [l](u)\n\n",
+    "- a\n- b\n  - c\n\n",
+    "1. x\n\n   y\n\n",
+    "> q\n> > qq\n\n",
+    "> [!note] T\n> body\n\n",
+    "|a|b|\n|-|-|\n|1|2|\n\n",
+    "```js\nx<y\n```\n\n",
+    "    code\n\n",
+    "---\n\n",
+    "text <b>bold\n\n",
+    "</b> close\n\n",
+    "<div>\n\n",
+    "</div>\n\n",
+    "<details><summary>S</summary>\n\n",
+    "</details>\n\n",
+    "x <span>s",
+    "</span>",
+    "<table>\n\n",
+    "<td>",
+    "<svg><g>\n\n",
+    "<svg><g> *em* `c`\n\n",
+    "- <svg><g> *em*\n",
+    "| <svg> **x** | y |\n|-|-|\n| <math> *z* | w |\n\n",
+    "</svg>",
+    "<!-- c -->",
+    "<!-- open\n\n",
+    "-->",
+    "<i title=1>",
+    "<a href=#>a",
+    "</a>",
+    "<p>",
+    "</p>",
+    "<textarea>",
+    "</textarea>",
+    "<math><mi>",
+    "<ul><li>",
+    "</li></ul>",
+    "<em>",
+    "</em>",
+    " <kbd>K</kbd> ",
+    "$x$ ",
+    "\n\n",
+    "  - nested <b>x\n",
+    "<b><div>y</b>z\n\n",
+    "<select><option>o\n\n",
+    "<template>",
+    "</template>",
+    "<h2>H</h2>",
+  ];
+  const md = parserFor(ALL);
+  it("markdown's own elements inside one token don't count toward the depth, read or skipped", () => {
+    // at the limit exactly: a transient <code> (or a fence's wrappers) counted would trip it
+    for (const block of ["para `c`\n\n", "```\nx\n```\n\n", "- *a* `b`\n\n"]) {
+      const src = "<div>\n\n".repeat(MAX_HTML_DEPTH) + block + "</div>\n\n<b>x</b>\n";
+      const fast = md.render(src, { lineOffset: 0 });
+      expect(fast).toBe(md.render(src, { lineOffset: 0, htmlDepthExact: true }));
+      expect(fast).toContain("<b>x</b>");
+    }
+  });
+  it("2,000 random documents render the same either way", () => {
+    let seed = 12345;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+    let differ = 0;
+    for (let d = 0; d < 2000; d++) {
+      let src = "";
+      for (let i = 0, len = 5 + rnd(d % 50 ? 60 : 1500); i < len; i++) src += frags[rnd(frags.length)];
+      if (md.render(src, { lineOffset: 0 }) !== md.render(src, { lineOffset: 0, htmlDepthExact: true })) differ++;
+    }
+    expect(differ).toBe(0);
+  }, 60000);
+});

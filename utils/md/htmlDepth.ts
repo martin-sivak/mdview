@@ -78,7 +78,21 @@ interface El {
   key?: string;
   /** opened by markdown's own markup (free or since released), not by raw HTML or the parser */
   md?: boolean;
+  /** counted toward the start-tag backstop (left open when its run of raw HTML ended) */
+  tagged?: boolean;
 }
+
+// every element built the same way, with every field, so the engine keeps one shape for them all
+const newEl = (name: string, foreign: boolean, free: boolean, run: number): El => ({
+  name,
+  foreign,
+  free,
+  open: true,
+  run,
+  key: undefined,
+  md: free,
+  tagged: false,
+});
 
 interface Tag {
   name: string;
@@ -109,6 +123,22 @@ const enum S {
   RawText,
 }
 
+// A whole, plain tag in one piece (the usual case, and all of markdown's own markup), read at once
+// instead of a character at a time. Anything unusual (quotes in names, `a="1"b`, `/ >`) doesn't match
+// and goes through the state machine, which this agrees with wherever it matches.
+const PLAIN_TAG =
+  /(\/?)([A-Za-z][^ \t\n\f\r/>]*)((?:[ \t\n\f\r]+[^ \t\n\f\r"'>/=]+(?:[ \t\n\f\r]*=[ \t\n\f\r]*(?:"[^"]*"|'[^']*'|[^ \t\n\f\r"'=<>`]+))?)*)[ \t\n\f\r]*(\/?)>/y;
+const NO_NAMES: string[] = [];
+// markdown's own markup from custom rules: lowercase names, attributes with escaped values
+const SHAPE_TAG = /<(\/?)([a-z][a-z0-9-]*)(?:\s[^<>]*)?\/?>/g;
+const ATTR_NAME = /[ \t\n\f\r]+([^ \t\n\f\r"'>/=]+)/g;
+/** The attributes as the state machine collects them for Noah's Ark: whitespace outside values dropped */
+const attrKey = (attrs: string) => attrs.replace(/("[^"]*"|'[^']*')|[ \t\n\f\r]+/g, (_, q: string | undefined) => q ?? "");
+
+const TR_BACK = words("tr template html");
+const TBODY_BACK = words("tbody thead tfoot template html");
+const TABLE_BACK = words("table template html");
+
 const isSpace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\f" || c === "\r";
 const isAlpha = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
 
@@ -120,6 +150,7 @@ const isAlpha = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
 class Tokenizer {
   private s = S.Data;
   private tag: Tag = { name: "", closing: false, selfClosing: false, attrs: "", attrNames: [] };
+  private plain: Tag = { name: "", closing: false, selfClosing: false, attrs: "", attrNames: [] };
   private attr = "";
   private tagRaw = false;
   private markup = "";
@@ -127,45 +158,100 @@ class Tokenizer {
   private rawName = "";
   constructor(
     private onTag: (t: Tag, raw: boolean) => void,
-    private onText: (text: string) => void,
+    private onText: (src: string, start: number, end: number) => void,
     private inForeign: () => boolean,
   ) {}
 
+  /** null when between tags and text, the usual case: then nothing in progress needs keeping */
   save() {
+    if (this.s === S.Data) return null;
     const { s, attr, tagRaw, markup, tail, rawName } = this;
     return { s, attr, tagRaw, markup, tail, rawName, tag: { ...this.tag, attrNames: [...this.tag.attrNames] } };
   }
   load(saved: ReturnType<Tokenizer["save"]>): void {
-    Object.assign(this, saved);
+    if (saved) Object.assign(this, saved);
+    else this.s = S.Data;
+  }
+
+  private begin(closing: boolean): void {
+    this.tag = { name: "", closing, selfClosing: false, attrs: "", attrNames: [] };
+  }
+  private emit(): void {
+    if (this.attr) this.tag.attrNames.push(this.attr.toLowerCase());
+    this.attr = "";
+    this.s = S.Data;
+    const t = this.tag;
+    if (!t.closing && RAW_TEXT.has(t.name) && !this.inForeign()) {
+      this.onTag(t, this.tagRaw);
+      this.s = S.RawText;
+      this.rawName = t.name;
+      this.tail = "";
+      return;
+    }
+    this.onTag(t, this.tagRaw);
+  }
+
+  /** between tags and text, where markup can be read as tags without scanning it */
+  get inData(): boolean {
+    return this.s === S.Data;
   }
 
   feed(src: string, raw: boolean): void {
-    let i = 0;
+    // text and plain tags, the bulk of any document, in a small loop; everything else in the state machine
+    if (this.s !== S.Data) return this.run(src, 0, raw);
     const n = src.length;
-    const begin = (closing: boolean) => {
-      this.tag = { name: "", closing, selfClosing: false, attrs: "", attrNames: [] };
-    };
-    const emit = () => {
-      if (this.attr) this.tag.attrNames.push(this.attr.toLowerCase());
-      this.attr = "";
-      this.s = S.Data;
-      const t = this.tag;
-      if (!t.closing && RAW_TEXT.has(t.name) && !this.inForeign()) {
-        this.onTag(t, this.tagRaw);
-        this.s = S.RawText;
-        this.rawName = t.name;
-        this.tail = "";
+    let i = 0;
+    for (;;) {
+      const lt = src.indexOf("<", i);
+      if (lt < 0) {
+        if (i < n) this.onText(src, i, n);
         return;
       }
-      this.onTag(t, this.tagRaw);
-    };
+      if (lt > i) this.onText(src, i, lt);
+      this.tagRaw = raw;
+      if (!this.plainTag(src, lt + 1)) {
+        this.s = S.TagOpen;
+        return this.run(src, lt + 1, raw);
+      }
+      i = PLAIN_TAG.lastIndex;
+      if (this.s !== S.Data) return this.run(src, i, raw);
+    }
+  }
+
+  /** Reads a plain tag starting after its `<`, if there is one; PLAIN_TAG.lastIndex is then past it */
+  private plainTag(src: string, at: number): boolean {
+    const c = src[at];
+    if (c === undefined || !(isAlpha(c) || c === "/")) return false;
+    PLAIN_TAG.lastIndex = at;
+    const m = PLAIN_TAG.exec(src);
+    if (!m) return false;
+    const end = PLAIN_TAG.lastIndex;
+    const name = m[2]!.toLowerCase();
+    const attrs = m[3]!;
+    // one object for every plain tag: the model reads a tag and keeps none of it
+    const t = (this.tag = this.plain);
+    t.name = name;
+    t.closing = m[1] === "/";
+    t.selfClosing = m[4] === "/";
+    // only formatting elements compare attributes, and only font's names matter (in svg/math)
+    t.attrs = attrs && FORMATTING.has(name) ? attrKey(attrs) : "";
+    t.attrNames = attrs && name === "font" ? Array.from(attrs.matchAll(ATTR_NAME), (a) => a[1]!.toLowerCase()) : NO_NAMES;
+    this.attr = "";
+    this.emit();
+    // the callbacks may have run other regexes
+    PLAIN_TAG.lastIndex = end;
+    return true;
+  }
+
+  private run(src: string, i: number, raw: boolean): void {
+    const n = src.length;
     while (i < n) {
       const c = src[i]!;
       switch (this.s) {
         case S.Data: {
           const lt = src.indexOf("<", i);
           const end = lt < 0 ? n : lt;
-          if (end > i) this.onText(src.slice(i, end));
+          if (end > i) this.onText(src, i, end);
           if (lt < 0) return;
           i = lt + 1;
           this.s = S.TagOpen;
@@ -173,6 +259,10 @@ class Tokenizer {
           break;
         }
         case S.TagOpen:
+          if (this.plainTag(src, i)) {
+            i = PLAIN_TAG.lastIndex;
+            break;
+          }
           if (c === "!") {
             this.s = S.Markup;
             this.markup = "";
@@ -181,19 +271,19 @@ class Tokenizer {
             this.s = S.EndTagOpen;
             i++;
           } else if (isAlpha(c)) {
-            begin(false);
+            this.begin(false);
             this.s = S.TagName;
           } else if (c === "?") {
             this.s = S.Bogus;
             i++;
           } else {
-            this.onText("<");
+            this.onText("<", 0, 1);
             this.s = S.Data;
           }
           break;
         case S.EndTagOpen:
           if (isAlpha(c)) {
-            begin(true);
+            this.begin(true);
             this.s = S.TagName;
           } else if (c === ">") {
             this.s = S.Data;
@@ -203,7 +293,7 @@ class Tokenizer {
         case S.TagName:
           if (isSpace(c)) this.s = S.BeforeAttr;
           else if (c === "/") this.s = S.SelfClosing;
-          else if (c === ">") emit();
+          else if (c === ">") this.emit();
           else this.tag.name += c.toLowerCase();
           i++;
           break;
@@ -213,7 +303,7 @@ class Tokenizer {
             this.s = S.SelfClosing;
             i++;
           } else if (c === ">") {
-            emit();
+            this.emit();
             i++;
           } else {
             // an attribute name's first character may be anything, `=` included
@@ -293,7 +383,7 @@ class Tokenizer {
         case S.SelfClosing:
           if (c === ">") {
             this.tag.selfClosing = true;
-            emit();
+            this.emit();
             i++;
           } else this.s = S.BeforeAttr;
           break;
@@ -364,7 +454,7 @@ class Tokenizer {
             // it began in the previous chunk: read it from what was carried over
             const carried = text.slice(m.index, m.index - i);
             i = 0;
-            this.feed(carried, raw);
+            this.run(carried, 0, raw);
           }
           break;
         }
@@ -396,8 +486,12 @@ class TreeModel {
   inRaw = false;
   /** a limit tripped inside the raw token being read: stop reading it (it may be huge), it's rolled back */
   private aborted = false;
-  /** the markdown block whose output is being read, for its elements; null for raw HTML and the parser's own */
-  owner: El[] | null = null;
+  /** reading a markdown block's opening markup: its elements are markdown's own */
+  owning = false;
+  /** markdown's own elements, of all the blocks still open in the token stream, innermost last */
+  private owned: El[] = [];
+  /** where the innermost open block's elements start in `owned` */
+  private starts: number[] = [];
   run = 0;
   /** start tags of the current run still open, toward the backstop */
   private pending = 0;
@@ -407,7 +501,7 @@ class TreeModel {
   constructor() {
     this.tokenizer = new Tokenizer(
       (t, raw) => this.tag(t, raw),
-      (text) => this.text(text),
+      (src, start, end) => this.text(src, start, end),
       () => this.inForeign(),
     );
   }
@@ -417,12 +511,16 @@ class TreeModel {
     return this.stack[this.stack.length - 1];
   }
   private push(name: string, foreign = false, raw = false): El {
-    const free = !!this.owner && !this.reconstructing;
-    const el: El = { name, foreign, free, open: true, run: raw ? this.run : 0, md: free };
+    const free = this.owning && !this.reconstructing;
+    this.touch();
+    const el = newEl(name, foreign, free, raw ? this.run : 0);
     if (!free) this.others++;
     this.stack.push(el);
-    if (raw && (foreign || !SELF_LIMITING.has(name)) && ++this.pending + this.tags > MAX_HTML_TAGS) this.trip();
-    if (free) this.owner!.push(el);
+    if (raw && (foreign || !SELF_LIMITING.has(name))) {
+      this.runEls.push(el);
+      if (++this.pending + this.tags > MAX_HTML_TAGS) this.trip();
+    }
+    if (free) this.owned.push(el);
     else this.counted++;
     if (this.counted > MAX_HTML_DEPTH) this.trip();
     return el;
@@ -432,11 +530,19 @@ class TreeModel {
     if (this.inRaw) this.aborted = true;
   }
   private removeAt(i: number): void {
+    this.touch();
     const [el] = this.stack.splice(i, 1);
     if (!el) return;
     el.open = false;
     if (!el.free) this.counted--;
     if (!el.md) this.others--;
+    // closed by its own end tag, written in the source: no longer counts toward the backstop. Implied
+    // closes and side effects keep counting, so a mistake in the model's trickier paths stays bounded
+    if (el.tagged && this.closing === el.name) {
+      el.tagged = false;
+      this.tags--;
+      this.untagged.push(el);
+    }
     if (el.run === this.run && el.run && (el.foreign || !SELF_LIMITING.has(el.name))) this.pending--;
     if (!el.foreign && AFE_MARKER.has(el.name)) this.clearAfeToMarker();
   }
@@ -448,12 +554,23 @@ class TreeModel {
     for (let i = this.stack.length - 1; i >= 0; i--) if (is(this.stack[i]!)) return this.popTo(i);
   }
   /** A markdown block closed in the token stream: what of it is still open now counts */
-  release(els: El[]): void {
-    for (const el of els)
+  /** A markdown block opens in the token stream */
+  openBlock(): void {
+    this.starts.push(this.owned.length);
+    this.owning = true;
+  }
+  /** A markdown block closed in the token stream: what of it is still open now counts */
+  release(): void {
+    const from = this.starts.pop();
+    if (from === undefined) return;
+    for (let i = from; i < this.owned.length; i++) {
+      const el = this.owned[i]!;
       if (el.open && el.free) {
         el.free = false;
         this.counted++;
       }
+    }
+    this.owned.length = from;
     if (this.counted > MAX_HTML_DEPTH) this.trip();
   }
 
@@ -490,11 +607,13 @@ class TreeModel {
   // ------------------------------------------------------ formatting list
   private clearAfeToMarker(): void {
     while (this.afe.length) {
+      this.touch();
       const e = this.afe.pop();
       if (e === null) return;
     }
   }
   private afeAdd(el: El, key: string): void {
+    this.touch();
     // Noah's Ark: at most three identical entries after the last marker
     let same = 0;
     let first = -1;
@@ -509,6 +628,10 @@ class TreeModel {
     this.afe.push(el);
     el.key = key;
   }
+  private marker(): void {
+    this.touch();
+    this.afe.push(null);
+  }
   private afeLast(name: string): number {
     for (let i = this.afe.length - 1; i >= 0 && this.afe[i] !== null; i--) if (this.afe[i]!.name === name) return i;
     return -1;
@@ -519,6 +642,7 @@ class TreeModel {
     const last = this.afe[i];
     if (last === null || last!.open) return;
     while (i > 0 && this.afe[i - 1] !== null && !this.afe[i - 1]!.open) i--;
+    this.touch();
     this.rebuilt += this.afe.length - i;
     if (this.rebuilt > MAX_HTML_REBUILT) this.trip();
     this.reconstructing = true;
@@ -533,6 +657,7 @@ class TreeModel {
 
   /** The adoption agency algorithm, on the stack and the formatting list (the tree moves don't change what is open) */
   private adoption(name: string): void {
+    this.touch();
     const t = this.top();
     if (t && this.isHtml(t, name) && !this.afe.includes(t)) return this.removeAt(this.stack.length - 1);
     for (let outer = 0; outer < 8; outer++) {
@@ -577,7 +702,7 @@ class TreeModel {
           continue;
         }
         // the clone takes the node's place, and its run
-        const clone: El = { name: node.name, foreign: node.foreign, free: false, open: true, run: node.run };
+        const clone = newEl(node.name, node.foreign, false, node.run);
         if (node.free) this.counted++;
         if (node.md) this.others++;
         node.open = false;
@@ -588,7 +713,7 @@ class TreeModel {
         lastNode = clone;
       }
       // a clone of the formatting element goes inside the furthest block
-      const clone: El = { name: fe.name, foreign: false, free: false, open: true, run: 0 };
+      const clone = newEl(fe.name, false, false, 0);
       const key = fe.key;
       const fk = this.afe.indexOf(fe);
       if (fk >= 0) {
@@ -657,8 +782,11 @@ class TreeModel {
   }
 
   // ------------------------------------------------------------- tokens
-  private text(text: string): void {
-    if (this.aborted || this.inForeign()) return;
+  private text(src: string, start: number, end: number): void {
+    // most text has nothing to reopen: decide that first, it's the cheap part
+    const last = this.afe[this.afe.length - 1];
+    if (!last || last.open || this.aborted || this.inForeign()) return;
+    const text = src.slice(start, end);
     const mode = this.mode();
     const t = this.top();
     if (
@@ -676,9 +804,40 @@ class TreeModel {
 
   private tag(t: Tag, raw: boolean): void {
     if (this.aborted) return;
-    if (t.closing) this.endTag(t.name);
-    else this.startTag(t, raw);
+    if (t.closing) {
+      this.closing = raw && !t.selfClosing ? t.name : "";
+      this.endTag(t.name);
+      this.closing = "";
+    } else this.startTag(t, raw);
   }
+  /** Only markdown's own elements open, and quiet */
+  pristine(): boolean {
+    return this.others === 0 && this.quiet();
+  }
+  /** Nothing in the formatting list a tag or text could reopen, evict (Noah's Ark) or close (`<a>`), between tags */
+  quiet(): boolean {
+    const n = this.afe.length;
+    return (n === 0 || this.afe[n - 1] === null) && this.tokenizer.inData && !this.aborted;
+  }
+  /** A tag of markdown's own, known from its token: what the tokenizer would read from the rendered markup */
+  markupTag(name: string, closing: boolean, selfClosing: boolean): void {
+    const t = this.reused;
+    t.name = name;
+    t.closing = closing;
+    t.selfClosing = selfClosing;
+    this.tag(t, false);
+  }
+  /** a newline of markdown's own between tags */
+  newline(): void {
+    this.text("\n", 0, 1);
+  }
+  private reused: Tag = { name: "", closing: false, selfClosing: false, attrs: "", attrNames: [] };
+  /** the raw end tag being read, whose own element it uncounts */
+  private closing = "";
+  /** elements uncounted during the raw token being read, to recount on rollback */
+  private untagged: El[] = [];
+  /** raw start tags of the current run that count toward the backstop if still open when it ends */
+  private runEls: El[] = [];
 
   private startTag(t: Tag, raw: boolean): void {
     const name = t.name;
@@ -761,6 +920,7 @@ class TreeModel {
         this.adoption("a");
         const k = this.afe.indexOf(old);
         if (k >= 0) {
+          this.touch();
           this.afe.splice(k, 1);
         }
         const s = this.stack.indexOf(old);
@@ -782,7 +942,7 @@ class TreeModel {
     if (VOID.has(name)) return;
     const el = this.push(name, false, raw);
     if (FORMATTING.has(name)) this.afeAdd(el, name + "\0" + t.attrs);
-    if (name === "applet" || name === "marquee" || name === "object" || name === "template") this.afe.push(null);
+    if (name === "applet" || name === "marquee" || name === "object" || name === "template") this.marker();
   }
 
   /** Start tags in the table insertion modes; true when handled */
@@ -799,14 +959,14 @@ class TreeModel {
     }
     if (mode === "row") {
       if (name === "td" || name === "th") {
-        this.clearBackTo(words("tr template html"));
+        this.clearBackTo(TR_BACK);
         this.push(name, false, raw);
-        this.afe.push(null);
+        this.marker();
         return true;
       }
       if (tableish || name === "table") {
         if (this.inScope((n) => n === "tr", "table") < 0) return true;
-        this.clearBackTo(words("tr template html"));
+        this.clearBackTo(TR_BACK);
         this.removeAt(this.stack.length - 1);
         return this.tableStart(t, raw, this.mode());
       }
@@ -814,18 +974,18 @@ class TreeModel {
     }
     if (mode === "tbody") {
       if (name === "tr") {
-        this.clearBackTo(words("tbody thead tfoot template html"));
+        this.clearBackTo(TBODY_BACK);
         this.push(name, false, raw);
         return true;
       }
       if (name === "td" || name === "th") {
-        this.clearBackTo(words("tbody thead tfoot template html"));
+        this.clearBackTo(TBODY_BACK);
         this.push("tr");
         return this.tableStart(t, raw, "row");
       }
       if (tableish || name === "table") {
         if (this.inScope((n) => n === "tbody" || n === "thead" || n === "tfoot", "table") < 0) return true;
-        this.clearBackTo(words("tbody thead tfoot template html"));
+        this.clearBackTo(TBODY_BACK);
         this.removeAt(this.stack.length - 1);
         return this.tableStart(t, raw, this.mode());
       }
@@ -841,10 +1001,10 @@ class TreeModel {
       return false;
     }
     if (mode === "table") {
-      const back = words("table template html");
+      const back = TABLE_BACK;
       if (name === "caption") {
         this.clearBackTo(back);
-        this.afe.push(null);
+        this.marker();
         this.push(name, false, raw);
         return true;
       }
@@ -1040,32 +1200,65 @@ class TreeModel {
   beginRun(): void {
     this.run++;
     this.pending = 0;
+    this.runEls.length = 0;
   }
   endRun(): void {
     // already checked tag by tag, live: tags + pending never passed the limit
     this.tags += this.pending;
     this.pending = 0;
+    for (const el of this.runEls) if (el.open) el.tagged = true;
+    this.runEls.length = 0;
   }
 
   // ----------------------------------------------------------- rollback
-  /** Before a raw-HTML token: what reading it may change */
+  /**
+   * Before a raw-HTML token: what reading it may change. The stack and the
+   * formatting list are copied only if the token changes them (`touch`), so
+   * a token that opens nothing, or the many that never trip, cost no copy.
+   */
   save() {
     const { counted, tags, rebuilt, pending, others } = this;
-    return { stack: this.stack.slice(), afe: this.afe.slice(), counted, tags, rebuilt, pending, others, tokenizer: this.tokenizer.save() };
+    this.untagged.length = 0;
+    this.copyOnWrite = true;
+    this.savedStack = this.savedAfe = null;
+    const runEls = this.runEls.length;
+    return { counted, tags, rebuilt, pending, others, runEls, tokenizer: this.tokenizer.save() };
+  }
+  /** The raw token was read without tripping: what it changed stands */
+  commit(): void {
+    this.copyOnWrite = false;
+    this.savedStack = this.savedAfe = null;
+  }
+  private copyOnWrite = false;
+  private savedStack: El[] | null = null;
+  private savedAfe: (El | null)[] | null = null;
+  /** Before changing the stack or the formatting list */
+  private touch(): void {
+    if (!this.copyOnWrite) return;
+    this.copyOnWrite = false;
+    this.savedStack = this.stack.slice();
+    this.savedAfe = this.afe.slice();
   }
   /** The token tripped a limit and is shown as text: the browser never sees it, so neither does the model */
   load(saved: ReturnType<TreeModel["save"]>): void {
-    this.stack.length = 0;
-    for (const el of saved.stack) {
-      el.open = true;
-      this.stack.push(el);
+    if (this.savedStack) {
+      for (const el of this.stack) el.open = false;
+      this.stack.length = 0;
+      for (const el of this.savedStack) {
+        el.open = true;
+        this.stack.push(el);
+      }
+      this.afe = this.savedAfe!;
     }
-    this.afe = saved.afe;
+    this.commit();
     this.counted = saved.counted;
     this.tags = saved.tags;
     this.rebuilt = saved.rebuilt;
     this.pending = saved.pending;
     this.others = saved.others;
+    this.runEls.length = saved.runEls;
+    for (const el of this.untagged) el.tagged = true;
+    this.untagged.length = 0;
     this.tokenizer.load(saved.tokenizer);
     this.aborted = false;
   }
@@ -1113,6 +1306,8 @@ class TreeModel {
 
 interface Env {
   htmlOver?: boolean;
+  /** read everything into the model, skipping nothing it can prove changes nothing (tests compare the two) */
+  htmlDepthExact?: boolean;
   [k: string | symbol]: unknown;
 }
 
@@ -1131,7 +1326,6 @@ export function capHtmlDepth(md: MarkdownIt): void {
   renderer.render = function (tokens, options, rawEnv) {
     const env: Env = rawEnv ?? {};
     const model = new TreeModel();
-    const owners: El[][] = [];
     let out = "";
     const markup = (tok: Token, list: Token[], idx: number): string => {
       const rule = rules[tok.type];
@@ -1139,6 +1333,7 @@ export function capHtmlDepth(md: MarkdownIt): void {
     };
     /** Output the browser reads as it is: markdown's own markup, and raw HTML shown as text */
     let settled = false;
+    const shortcuts = !env.htmlDepthExact;
     const put = (html: string, tok?: Token) => {
       if (settled) {
         out += html;
@@ -1149,29 +1344,131 @@ export function capHtmlDepth(md: MarkdownIt): void {
         settled = model.settled();
       }
       out += html;
-      if (tok?.nesting === 1) {
-        const els: El[] = [];
-        owners.push(els);
-        model.owner = els;
-        model.tokenizer.feed(html, false);
-        model.owner = null;
-      } else {
-        model.tokenizer.feed(html, false);
-        if (tok?.nesting === -1) {
-          const els = owners.pop();
-          if (els) model.release(els);
+      // a tight list's paragraphs: no markup, open and close alike
+      if (tok?.hidden) return;
+      if (tok && shortcuts && model.pristine()) {
+        // a single tag (most tokens) is kept as its name, a custom rule's tags as a list
+        const tags = plain(html, tok) >= 0 ? tok.tag : shape(html, tok.nesting);
+        if (tags !== null) {
+          if (tok.nesting === 1) {
+            later.push(tags);
+            return;
+          }
+          if (tok.nesting === 0 && !tags.length) return;
+          const top = later[later.length - 1];
+          if (tok.nesting === -1 && top !== undefined && closes(top, tags)) {
+            later.pop();
+            return;
+          }
         }
+      }
+      catchUp();
+      if (tok?.nesting === 1) {
+        model.openBlock();
+        read(html, tok);
+        model.owning = false;
+      } else if (tok?.nesting === 0) {
+        // markdown's own elements inside one token (`<code>` of inline code, a fence's wrappers) close
+        // within it: like a block's, they count only if they're somehow left open
+        model.openBlock();
+        read(html, tok);
+        model.owning = false;
+        model.release();
+      } else {
+        read(html, tok);
+        if (tok?.nesting === -1) model.release();
       }
       if (model.over) env.htmlOver = true;
     };
+    /**
+     * Markdown's markup into the model. A token markdown-it renders itself is one tag, maybe with a
+     * newline before or after, so it's handed over as that tag without scanning the string: most of
+     * the model's time in an ordinary document. Anything else (custom rules, formatting tags with
+     * attributes, the tokenizer inside a comment or raw text) is scanned as written.
+     */
+    const read = (html: string, tok?: Token) => {
+      const at = tok ? plain(html, tok) : -1;
+      if (at < 0) return model.tokenizer.feed(html, false);
+      if (at) model.newline();
+      model.markupTag(tok!.tag, tok!.nesting === -1, tok!.nesting === 0 && !!options.xhtmlOut);
+      if (html.charCodeAt(html.length - 1) === 10 && html.length > at + 1) model.newline();
+    };
+    /** Where the tag starts (after a newline or not) if `html` is just what renderToken writes for `tok`, else -1 */
+    const plain = (html: string, tok: Token): number => {
+      if (!tok.tag || rules[tok.type] || !model.tokenizer.inData || (tok.attrs && FORMATTING.has(tok.tag)) || RAW_TEXT.has(tok.tag)) return -1;
+      const at = html.charCodeAt(0) === 10 ? 1 : 0;
+      const name = at + (tok.nesting === -1 ? 2 : 1);
+      const next = html.charCodeAt(name + tok.tag.length);
+      // [\n]<tag[ attrs][ /]>[\n], nothing more
+      const ok =
+        html.charCodeAt(at) === 60 &&
+        (tok.nesting !== -1 || html.charCodeAt(at + 1) === 47) &&
+        html.startsWith(tok.tag, name) &&
+        (next === 62 || next === 32) &&
+        html.indexOf("<", at + 1) < 0;
+      return ok ? at : -1;
+    };
+    /**
+     * Markdown's own blocks opened while the model is pristine (only markdown's elements open,
+     * nothing to reopen): well-formed, so each is just pushed and later popped by its own close,
+     * and the model needn't read them. They're read only when something else needs the model to
+     * know where it is (raw HTML, custom markup), as the tags they are, in order.
+     */
+    const later: (string | string[])[] = [];
+    const catchUp = () => {
+      for (const tags of later) {
+        model.openBlock();
+        if (typeof tags === "string") model.markupTag(tags, false, false);
+        else for (const tag of tags) model.markupTag(tag, false, false);
+        model.owning = false;
+      }
+      later.length = 0;
+    };
+    /** Whether a closing token's tags (`closed`, in order) close exactly what an opening one left open */
+    const closes = (open: string | string[], closed: string | string[]): boolean => {
+      if (typeof open === "string") return typeof closed === "string" ? open === closed : closed.length === 1 && closed[0] === open;
+      if (typeof closed === "string") return open.length === 1 && open[0] === closed;
+      return open.length === closed.length && open.every((t, i) => t === closed[closed.length - 1 - i]);
+    };
+    /**
+     * What markup from a custom rule (a fence, a table's wrapper, a callout) leaves open (an opening
+     * token) or closes (a closing one), innermost last, once what it opens and closes itself is
+     * set aside; null when it's anything less plain than ordinary tags (comments, raw text, svg or
+     * math, formatting left open, a close it didn't open where it should open, or the reverse).
+     */
+    const shape = (html: string, nesting: number): string[] | null => {
+      if (!model.tokenizer.inData) return null;
+      const open: string[] = [];
+      const closed: string[] = [];
+      let tags = 0;
+      SHAPE_TAG.lastIndex = 0;
+      for (let m; (m = SHAPE_TAG.exec(html)); tags++) {
+        const name = m[2]!;
+        if (RAW_TEXT.has(name) || name === "svg" || name === "math") return null;
+        if (VOID.has(name)) continue;
+        if (!m[1]) open.push(name);
+        else if (open.length) {
+          if (open.pop() !== name) return null;
+        } else closed.push(name);
+      }
+      // a `<` that isn't one of those tags
+      let lt = 0;
+      for (let i = html.indexOf("<"); i >= 0; i = html.indexOf("<", i + 1)) lt++;
+      if (lt !== tags) return null;
+      if (nesting === 1) return closed.length || open.some((n) => FORMATTING.has(n)) ? null : open;
+      if (nesting === -1) return open.length ? null : closed;
+      return open.length || closed.length ? null : open;
+    };
     /** A raw-HTML token: as HTML while it stays within the limits, else as text (as `shown`) */
     const raw = (content: string, shown: () => string) => {
+      catchUp();
       if (!model.over) {
         const saved = model.save();
         model.inRaw = true;
         model.tokenizer.feed(content, true);
         model.inRaw = false;
         if (!model.over) {
+          model.commit();
           out += content;
           return;
         }
@@ -1184,6 +1481,14 @@ export function capHtmlDepth(md: MarkdownIt): void {
       const tok = tokens[i]!;
       if (tok.type === "inline") {
         const children = tok.children ?? [];
+        if (shortcuts && !settled && model.quiet() && !model.inForeign() && !children.some((c) => c.type === "html_inline")) {
+          // markdown's own inline markup, balanced, with nothing in the formatting list to reopen or
+          // evict, outside svg and math (where <em> or <code> would close them): it leaves the model
+          // as it found it, so it needn't be read (most of a document)
+          for (let k = 0; k < children.length; k++) out += markup(children[k]!, children, k);
+          continue;
+        }
+        catchUp();
         model.beginRun();
         for (let k = 0; k < children.length; k++) {
           const c = children[k]!;
