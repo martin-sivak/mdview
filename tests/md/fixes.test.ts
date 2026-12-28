@@ -1201,3 +1201,33 @@ describe("round 9 security: raw HTML depth follows the parser (N8)", () => {
     expect(raw((doc + "\n\n").repeat(200))).not.toContain("&lt;");
   });
 });
+
+describe("round 10: Pandoc fences name their language by class", () => {
+  it("takes the first class as the language when there is no language word", () => {
+    const py = html("```{.python}\nprint(1)\n```");
+    expect(py).toMatch(/<div class="code-block"[^>]* data-lang="python">/);
+    expect(py).toContain('<code class="language-python">');
+    const hs = html("```{.haskell .numberLines #h}\nmain = pure ()\n```");
+    expect(hs).toMatch(/<div class="code-block user-numberLines" id="h"[^>]* data-lang="haskell">/);
+    expect(hs).toContain('<code class="language-haskell">');
+  });
+  it("detects mermaid and math the same way", () => {
+    const r = renderMarkdown("```{.mermaid}\ngraph TD; A-->B\n```\n\n```{.math .big}\nx^2\n```", ALL);
+    expect(r.html).toMatch(/<div class="mermaid-block"[^>]*><pre class="mermaid-src">graph TD/);
+    expect(r.html).toMatch(/<div class="math math-display user-big"[^>]*>x\^2/);
+    expect(r.hasMermaid).toBe(true);
+    expect(r.hasMath).toBe(true);
+  });
+  it("keeps a language word when there is one", () => {
+    const js = html("```js {.numberLines}\nx\n```");
+    expect(js).toMatch(/<div class="code-block user-numberLines"[^>]* data-lang="js">/);
+    expect(js).toContain('<code class="language-js">');
+    expect(html("```\nplain\n```")).toContain("<pre><code>plain");
+  });
+  it("highlights the class-named language", async () => {
+    const { hydrateCode } = await import("../../utils/md/hydrate");
+    const box = frag(html("```{.python}\ndef f(): return 1\n```")) as HTMLElement;
+    await hydrateCode(box);
+    expect(box.querySelector("code.language-python span")).not.toBeNull();
+  });
+});

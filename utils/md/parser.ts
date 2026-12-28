@@ -215,10 +215,17 @@ export function createParser(f: FeatureSet): MarkdownIt {
 
   md.renderer.rules.fence = ((tokens: Token[], idx: number, _opts: unknown, env: { hasMermaid?: boolean; hasCode?: boolean; hasMath?: boolean }) => {
     const tok = tokens[idx]!;
-    const { lang, title } = parseInfo(tok.info);
+    const info = parseInfo(tok.info);
+    const { title } = info;
+    let { lang } = info;
     // the id (a `^block` ref or `{#id}`) and `{.class}` name the whole block
     const lineAttr = blockAttrs(tok);
-    const extra = tok.attrGet("class") ? ` ${escapeHtml(String(tok.attrGet("class")))}` : "";
+    const classes = String(tok.attrGet("class") ?? "")
+      .split(/\s+/)
+      .filter(Boolean);
+    // Pandoc: with no language word (```{.python .numberLines}), the first class is the language
+    if (!lang && classes.length) lang = classes.shift()!.toLowerCase();
+    const extra = classes.length ? ` ${escapeHtml(classes.join(" "))}` : "";
     if (f.math && (lang === "math" || (lang === "latex" && tok.info.trim() === "latex math"))) {
       env.hasMath = true;
       return `<div class="math math-display${extra}"${lineAttr}>${escapeHtml(tok.content)}</div>\n`;
