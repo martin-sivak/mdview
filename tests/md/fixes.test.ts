@@ -1185,9 +1185,10 @@ describe("round 9 security: raw HTML depth follows the parser (N8)", () => {
     }, 60000);
   }
   it(`escapes raw HTML after ${MAX_HTML_TAGS} start tags`, () => {
-    const h = raw("<i>x</i>\n\n".repeat(MAX_HTML_TAGS + 10));
-    expect(h.split("<i>").length - 1).toBe(MAX_HTML_TAGS);
-    expect(h).toContain("&lt;i&gt;x&lt;/i&gt;");
+    // only tags still open when their run of raw HTML ends count: each <kbd> stays open until markdown closes the paragraph
+    const h = raw("<kbd>x\n\n".repeat(MAX_HTML_TAGS + 10));
+    expect(h.split("<kbd>").length - 1).toBe(MAX_HTML_TAGS);
+    expect(h).toContain("&lt;kbd&gt;x");
   });
   it("leaves ordinary HTML alone", () => {
     const doc = [
@@ -1268,6 +1269,10 @@ describe("round 10 security: the depth model never undercounts (N9)", () => {
     // an end tag the parser stops at markdown's own list item
     ["closer inside a list item", (n) => "<span>\n\n- </span>\n\n".repeat(n)],
     ["callout kept open", (n) => "> [!note]\n> x <table>\n\n".repeat(n)],
+    // round 11: formatting a markdown block closed is reopened at the next text, as the parser does
+    ["bold across paragraphs", (n) => "<b>x\n\ny\n\n".repeat(n)],
+    ["link and bold reopened", (n) => "<a href=#><b>x\n\n".repeat(n)],
+    ["misnested bold and div", (n) => "<b>x <div>y</b> z\n\n".repeat(n)],
   ];
   for (const [name, make] of payloads) {
     it(`${name}: real nesting stays within the limit`, () => {
@@ -1294,10 +1299,12 @@ describe("round 10 security: the depth model never undercounts (N9)", () => {
       expectLinear(name, make, raw, 10000);
     }, 120000);
 
+  for (const [name, make] of payloads.slice(-3)) it(`${name}: the formatting list stays linear`, () => expectLinear(name, make, raw, 10000), 120000);
+
   it(`the start-tag backstop is ${MAX_HTML_TAGS}`, () => {
     expect(MAX_HTML_TAGS).toBeLessThanOrEqual(5000);
-    const h = raw("<b>x</b>\n\n".repeat(MAX_HTML_TAGS + 5));
-    expect(h.split("<b>").length - 1).toBe(MAX_HTML_TAGS);
+    const h = raw("<span>x\n\n".repeat(MAX_HTML_TAGS + 5));
+    expect(h.split("<span>").length - 1).toBe(MAX_HTML_TAGS);
   });
 
   it("leaves legitimate HTML alone", () => {
@@ -1338,12 +1345,12 @@ describe("round 10: the start-tag backstop spares long tables and lists", () => 
     expect(h).not.toContain("&lt;");
   });
   it(`still trips after ${MAX_HTML_TAGS} counted tags`, () => {
-    const h = raw("<div></div>\n\n".repeat(MAX_HTML_TAGS + 1));
-    expect(h.split("<div>").length - 1).toBe(MAX_HTML_TAGS);
-    expect(h).toContain("&lt;div&gt;");
+    const h = raw("x <sub>y\n\n".repeat(MAX_HTML_TAGS + 1));
+    expect(h.split("<sub>").length - 1).toBe(MAX_HTML_TAGS);
+    expect(h).toContain("&lt;sub&gt;y");
   });
-  it("optgroup and ruby tags still count: outside select and ruby they nest", () => {
-    expect(raw("<optgroup>x</optgroup>\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;optgroup&gt;");
-    expect(raw("<rt>x</rt>\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;rt&gt;");
+  it("optgroup and ruby tags left open still count: outside select and ruby they nest", () => {
+    expect(raw("x <optgroup>y\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;optgroup&gt;");
+    expect(raw("x <rt>y\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;rt&gt;");
   });
 });
