@@ -31,17 +31,25 @@ let lastEmitted: string | null = null;
 const HIGHLIGHT_LIMIT = 1_000_000;
 
 onMounted(async () => {
-  const [{ EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection }, { EditorState, Compartment, Transaction }, { markdown, markdownLanguage }, { languages }, cmds, lang, search, { oneDark }] =
-    await Promise.all([
-      import("@codemirror/view"),
-      import("@codemirror/state"),
-      import("@codemirror/lang-markdown"),
-      import("@codemirror/language-data"),
-      import("@codemirror/commands"),
-      import("@codemirror/language"),
-      import("@codemirror/search"),
-      import("@codemirror/theme-one-dark"),
-    ]);
+  const [
+    { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection },
+    { EditorState, Compartment, Transaction },
+    { markdown, markdownLanguage },
+    { languages },
+    cmds,
+    lang,
+    search,
+    { oneDark },
+  ] = await Promise.all([
+    import("@codemirror/view"),
+    import("@codemirror/state"),
+    import("@codemirror/lang-markdown"),
+    import("@codemirror/language-data"),
+    import("@codemirror/commands"),
+    import("@codemirror/language"),
+    import("@codemirror/search"),
+    import("@codemirror/theme-one-dark"),
+  ]);
   themeCompartment = new Compartment();
   const base = EditorView.theme({
     "&": { height: "100%", fontSize: "13.5px", backgroundColor: "transparent" },
@@ -55,34 +63,37 @@ onMounted(async () => {
   themes = { light: [lang.syntaxHighlighting(lang.defaultHighlightStyle)], dark: oneDark };
   addToHistory = Transaction.addToHistory;
   const extensions = [
-      lineNumbers(),
-      highlightActiveLine(),
-      drawSelection(),
-      cmds.history(),
-      lang.indentOnInput(),
-      search.highlightSelectionMatches(),
-      keymap.of([...cmds.defaultKeymap, ...cmds.historyKeymap, ...search.searchKeymap, cmds.indentWithTab]),
-      EditorView.lineWrapping,
-      base,
-      EditorView.updateListener.of((u) => {
-        if (!u.docChanged) return;
-        lastEmitted = u.state.doc.toString();
-        emit("change", lastEmitted);
-      }),
-      EditorView.domEventHandlers({
-        scroll: (_e, v) => {
-          const block = v.lineBlockAtHeight(v.scrollDOM.scrollTop);
-          emit("topLine", v.state.doc.lineAt(block.from).number - 1);
-        },
-        paste: (e, v) => handleFiles(e.clipboardData?.files, v, e),
-        drop: (e, v) => handleFiles(e.dataTransfer?.files, v, e),
-      }),
-    ];
+    lineNumbers(),
+    highlightActiveLine(),
+    drawSelection(),
+    cmds.history(),
+    lang.indentOnInput(),
+    search.highlightSelectionMatches(),
+    keymap.of([...cmds.defaultKeymap, ...cmds.historyKeymap, ...search.searchKeymap, cmds.indentWithTab]),
+    EditorView.lineWrapping,
+    base,
+    EditorView.updateListener.of((u) => {
+      if (!u.docChanged) return;
+      lastEmitted = u.state.doc.toString();
+      emit("change", lastEmitted);
+    }),
+    EditorView.domEventHandlers({
+      scroll: (_e, v) => {
+        const block = v.lineBlockAtHeight(v.scrollDOM.scrollTop);
+        emit("topLine", v.state.doc.lineAt(block.from).number - 1);
+      },
+      paste: (e, v) => handleFiles(e.clipboardData?.files, v, e),
+      drop: (e, v) => handleFiles(e.dataTransfer?.files, v, e),
+    }),
+  ];
   // the theme is read when a state is made, so a file opened after a theme
   // change gets the current one
   const md = markdown({ base: markdownLanguage, codeLanguages: languages });
   makeState = (doc) =>
-    EditorState.create({ doc, extensions: [extensions, doc.length <= HIGHLIGHT_LIMIT ? md : [], themeCompartment!.of(props.dark ? themes!.dark : themes!.light)] });
+    EditorState.create({
+      doc,
+      extensions: [extensions, doc.length <= HIGHLIGHT_LIMIT ? md : [], themeCompartment!.of(props.dark ? themes!.dark : themes!.light)],
+    });
   shownPath = props.path;
   view.value = new EditorView({ state: makeState(props.text), parent: host.value! });
   loading.value = false;

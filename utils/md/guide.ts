@@ -120,7 +120,7 @@ export const REFERENCE: { title: string; where: string; src: string }[] = [
   { title: "Highlight, insert, sub/superscript", where: "Obsidian, MkDocs, Pandoc", src: "==marked==, ++inserted++, H~2~O, x^2^" },
   { title: "Links", where: "All", src: "[in-page](#shortcuts) · <https://example.org> · https://www.example.org" },
   { title: "Wiki links and embeds", where: "Obsidian", src: "[[Page]] · [[Page#Section|label]]\n\n![[image.png|200]] · ![[Note#Heading]]" },
-  { title: "Images", where: "All", src: "![Alt text](/guide-figure.svg \"Title\")\n\n<img src=\"/guide-figure.svg\" width=\"240\">" },
+  { title: "Images", where: "All", src: '![Alt text](/guide-figure.svg "Title")\n\n<img src="/guide-figure.svg" width="240">' },
   { title: "Task list", where: "GitHub", src: "- [x] Done\n- [ ] To do" },
   { title: "Table", where: "GitHub", src: "| Left | Centre | Right |\n|:-----|:------:|------:|\n| a    |   b    |     c |" },
   { title: "Footnotes", where: "GitHub, Pandoc", src: "A claim.[^1] And an inline one.^[Written in place.]\n\n[^1]: The source." },
@@ -182,13 +182,37 @@ export const GUIDE_END = `## Exporting
 
 /** Questions people ask; shown on the guide and published as FAQPage data */
 export const FAQ: [string, string][] = [
-  ["Are my Markdown files uploaded anywhere?", "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Close all and forget."],
-  ["Can I open a whole folder or a zip of Markdown files?", "Yes. Drop a folder or a .zip anywhere on the page, or use Open → Folder. Links between the documents and relative image paths keep working, and mdview opens the README first."],
-  ["Which Markdown flavours does mdview support?", "GitHub Flavored Markdown (tables, task lists, alerts, footnotes, math, Mermaid), Obsidian (wiki links, embeds, callouts, tags, comments), Pandoc (fenced divs, attributes, definition lists, sub/superscript), MkDocs (admonitions, abbreviations) and strict CommonMark. Each feature can be switched on or off."],
-  ["How do I view a GitHub repository's Markdown?", "Choose Open → Link and paste the repository, folder or file address from GitHub, or open mdview.martin-sivak.com/?url= followed by the address. Public repositories only."],
-  ["Does mdview render math and diagrams?", "Yes. LaTeX math between $ … $ or $$ … $$ (or in ```math blocks, and between \\( … \\) and \\[ … \\] in the flavours that use them) is rendered with KaTeX, and ```mermaid blocks become diagrams."],
-  ["What happens when an image is missing?", "mdview shows a slot with the file name the document expects. Drop the image on the slot, click it to choose a file, or paste an image, and it is stored under exactly that name."],
-  ["How do I convert Markdown to PDF or HTML?", "Open the document and choose Export → Print or save as PDF, or Export → Standalone HTML for a single file with styles, images, math and diagrams embedded."],
-  ["Can I change how the document looks?", "Yes. Settings → Style has presets (GitHub, Academic, Book, Compact, Typewriter) and lets you change the font, size, colour, spacing and borders of every element. Styles can be exported and imported as a file."],
+  [
+    "Are my Markdown files uploaded anywhere?",
+    "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Close all and forget.",
+  ],
+  [
+    "Can I open a whole folder or a zip of Markdown files?",
+    "Yes. Drop a folder or a .zip anywhere on the page, or use Open → Folder. Links between the documents and relative image paths keep working, and mdview opens the README first.",
+  ],
+  [
+    "Which Markdown flavours does mdview support?",
+    "GitHub Flavored Markdown (tables, task lists, alerts, footnotes, math, Mermaid), Obsidian (wiki links, embeds, callouts, tags, comments), Pandoc (fenced divs, attributes, definition lists, sub/superscript), MkDocs (admonitions, abbreviations) and strict CommonMark. Each feature can be switched on or off.",
+  ],
+  [
+    "How do I view a GitHub repository's Markdown?",
+    "Choose Open → Link and paste the repository, folder or file address from GitHub, or open mdview.martin-sivak.com/?url= followed by the address. Public repositories only.",
+  ],
+  [
+    "Does mdview render math and diagrams?",
+    "Yes. LaTeX math between $ … $ or $$ … $$ (or in ```math blocks, and between \\( … \\) and \\[ … \\] in the flavours that use them) is rendered with KaTeX, and ```mermaid blocks become diagrams.",
+  ],
+  [
+    "What happens when an image is missing?",
+    "mdview shows a slot with the file name the document expects. Drop the image on the slot, click it to choose a file, or paste an image, and it is stored under exactly that name.",
+  ],
+  [
+    "How do I convert Markdown to PDF or HTML?",
+    "Open the document and choose Export → Print or save as PDF, or Export → Standalone HTML for a single file with styles, images, math and diagrams embedded.",
+  ],
+  [
+    "Can I change how the document looks?",
+    "Yes. Settings → Style has presets (GitHub, Academic, Book, Compact, Typewriter) and lets you change the font, size, colour, spacing and borders of every element. Styles can be exported and imported as a file.",
+  ],
   ["Is mdview free?", "Yes. mdview is free to use, needs no account, and is open source under the MIT licence."],
 ];

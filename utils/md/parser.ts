@@ -16,7 +16,26 @@ import { dl } from "@mdit/plugin-dl";
 import { attrs } from "@mdit/plugin-attrs";
 import { spoiler } from "@mdit/plugin-spoiler";
 import { tex } from "@mdit/plugin-tex";
-import { admonitions, blockAttrs, blockRefs, capHtmlDepth, capTableColumns, inlineAttrs, bracketMathInline, callouts, escapeHtml, fencedDivs, hashtags, headingIds, inlineDisplayMath, singleTilde, sourceLines, strictLinkify, taskLines, wikilinks } from "./plugins";
+import {
+  admonitions,
+  blockAttrs,
+  blockRefs,
+  capHtmlDepth,
+  capTableColumns,
+  inlineAttrs,
+  bracketMathInline,
+  callouts,
+  escapeHtml,
+  fencedDivs,
+  hashtags,
+  headingIds,
+  inlineDisplayMath,
+  singleTilde,
+  sourceLines,
+  strictLinkify,
+  taskLines,
+  wikilinks,
+} from "./plugins";
 
 export const FEATURES = {
   html: { label: "Raw HTML", hint: "Inline HTML in the source (always sanitised)" },
@@ -59,7 +78,22 @@ export const PROFILES = {
   everything: {
     label: "Everything",
     hint: "Every syntax below that does not conflict with another",
-    features: on(...GFM, "mathBrackets", "admonitions", "fencedDivs", "wikilinks", "hashtags", "comments", "mark", "subsup", "insert", "deflists", "abbr", "attrs", "spoiler"),
+    features: on(
+      ...GFM,
+      "mathBrackets",
+      "admonitions",
+      "fencedDivs",
+      "wikilinks",
+      "hashtags",
+      "comments",
+      "mark",
+      "subsup",
+      "insert",
+      "deflists",
+      "abbr",
+      "attrs",
+      "spoiler",
+    ),
   },
   gfm: { label: "GitHub", hint: "GitHub Flavored Markdown with alerts, math and Mermaid", features: on(...GFM, "tildeStrike") },
   obsidian: {
@@ -70,12 +104,43 @@ export const PROFILES = {
   pandoc: {
     label: "Pandoc",
     hint: "Fenced divs, attributes, definition lists, sub/superscript, smart typography",
-    features: on("html", "tables", "strikethrough", "tasklists", "footnotes", "fencedDivs", "subsup", "deflists", "attrs", "math", "mathBrackets", "typographer", "mermaid"),
+    features: on(
+      "html",
+      "tables",
+      "strikethrough",
+      "tasklists",
+      "footnotes",
+      "fencedDivs",
+      "subsup",
+      "deflists",
+      "attrs",
+      "math",
+      "mathBrackets",
+      "typographer",
+      "mermaid",
+    ),
   },
   mkdocs: {
     label: "MkDocs",
     hint: "Admonitions, attributes, abbreviations, highlights (Material for MkDocs)",
-    features: on("html", "tables", "strikethrough", "tasklists", "footnotes", "admonitions", "mark", "insert", "subsup", "deflists", "abbr", "attrs", "emoji", "math", "mathBrackets", "mermaid"),
+    features: on(
+      "html",
+      "tables",
+      "strikethrough",
+      "tasklists",
+      "footnotes",
+      "admonitions",
+      "mark",
+      "insert",
+      "subsup",
+      "deflists",
+      "abbr",
+      "attrs",
+      "emoji",
+      "math",
+      "mathBrackets",
+      "mermaid",
+    ),
   },
   commonmark: { label: "CommonMark", hint: "The strict core specification, nothing added", features: on("html") },
 } satisfies Record<string, { label: string; hint: string; features: FeatureSet }>;
@@ -153,7 +218,7 @@ export function createParser(f: FeatureSet): MarkdownIt {
     const { lang, title } = parseInfo(tok.info);
     // the id: a `^block` ref or `{#id}` names the whole block
     const lineAttr = blockAttrs(tok);
-    if (f.math && (lang === "math" || lang === "latex" && tok.info.trim() === "latex math")) {
+    if (f.math && (lang === "math" || (lang === "latex" && tok.info.trim() === "latex math"))) {
       env.hasMath = true;
       return `<div class="math math-display"${lineAttr}>${escapeHtml(tok.content)}</div>\n`;
     }

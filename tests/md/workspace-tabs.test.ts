@@ -283,7 +283,10 @@ describe("case-only clashes", () => {
     await a.addFiles([md("README.md", "1"), md("x/a.md", "a")], { replace: true });
     const r = await a.addFiles([md("readme.md", "2"), md("X/A.md", "b")]);
     expect(r && r.paths).toEqual(["readme (2).md", "X/A (2).md"]);
-    const zipped = await a.fromFileList([new File(["d"], "a.md")].map((f) => (Object.defineProperty(f, "webkitRelativePath", { value: "X/a.md" }), f)), { add: true });
+    const zipped = await a.fromFileList(
+      [new File(["d"], "a.md")].map((f) => (Object.defineProperty(f, "webkitRelativePath", { value: "X/a.md" }), f)),
+      { add: true },
+    );
     expect(zipped.files[0]!.path).toBe("X (2)/a.md");
   });
 });
@@ -311,7 +314,9 @@ describe("navigation is per tab", () => {
     // A's later edit still saves
     a.updateText("README.md", "A edits");
     await settle();
-    expect((db.store.get("mdview.workspace.v1") as { files: { path: string; text: string }[] }).files.find((f) => f.path === "README.md")!.text).toBe("A edits");
+    expect((db.store.get("mdview.workspace.v1") as { files: { path: string; text: string }[] }).files.find((f) => f.path === "README.md")!.text).toBe(
+      "A edits",
+    );
     expect(a.staleTab.value).toBe(false);
     // B (now behind) navigating writes nothing; B editing is refused and makes B stale, not A
     b.open("c.md");

@@ -110,7 +110,11 @@ const mdCount = computed(() => props.paths.filter(isMarkdown).length);
         v-model="filter"
         @keydown.esc="filter = ''"
         @search="filter = ($event.target as HTMLInputElement).value"
-        class="field h-[30px] text-[13px]" type="search" placeholder="Filter files" aria-label="Filter files" />
+        class="field h-[30px] text-[13px]"
+        type="search"
+        placeholder="Filter files"
+        aria-label="Filter files"
+      />
     </div>
     <!-- Nested lists of buttons (TreeBranch): the folder structure is in the
          semantics, without tree roles that would promise arrow-key navigation.

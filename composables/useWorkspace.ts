@@ -3,7 +3,22 @@ import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
 import { get as idbGet, getMany as idbGetMany, set as idbSet, setMany as idbSetMany, del as idbDel } from "idb-keyval";
 import { zipSync, strToU8 } from "fflate";
 import { basename, clashKey, docHash, extname, isImage, isMarkdown, join, mimeOf, normalize } from "../utils/md/paths";
-import { decodeText, gunzipLimited, isJunk, kindOf, makeFile, pickEntry, readZip, singleTopFolder, sniff, sortPaths, topNames, uniquePath, LIMITS, type WsFile } from "../utils/md/vfs";
+import {
+  decodeText,
+  gunzipLimited,
+  isJunk,
+  kindOf,
+  makeFile,
+  pickEntry,
+  readZip,
+  singleTopFolder,
+  sniff,
+  sortPaths,
+  topNames,
+  uniquePath,
+  LIMITS,
+  type WsFile,
+} from "../utils/md/vfs";
 import { sanitizeSvg } from "../utils/md/render";
 import { hasLocalStorage, lsGet, lsRemove, lsSet } from "../utils/md/storage";
 import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../utils/md/backup";
@@ -233,7 +248,8 @@ function open(path: string, hash = "") {
 /** Remove one file; asks first if it has edits not yet downloaded. False when cancelled. */
 function removeFile(path: string): boolean {
   const f = files.value.get(path);
-  if (f?.dirty && typeof confirm === "function" && !confirm(`${displayText(basename(path))} has edits that have not been downloaded. Remove it anyway?`)) return false;
+  if (f?.dirty && typeof confirm === "function" && !confirm(`${displayText(basename(path))} has edits that have not been downloaded. Remove it anyway?`))
+    return false;
   forget(path);
   files.value.delete(path);
   touch();
@@ -415,7 +431,8 @@ let readFailed = false;
 /** Set (synchronously) before a workspace write and cleared after it: left behind, the write never finished */
 const SAVING_KEY = "mdview.saving.v1";
 const UNREADABLE_MESSAGE = "Your last workspace could not be reopened (it may be too large for this browser). Open the files again to continue.";
-const INCOMPLETE_EMPTY = "Your last workspace was not saved completely (it may be too large for this browser), so it could not be reopened. Open the files again to continue.";
+const INCOMPLETE_EMPTY =
+  "Your last workspace was not saved completely (it may be too large for this browser), so it could not be reopened. Open the files again to continue.";
 const INCOMPLETE_OLDER = "Your latest workspace was not saved completely (it may be too large for this browser), so the last complete save was reopened.";
 /**
  * The unload backup could not be written (localStorage blocked or full), so the
@@ -618,7 +635,11 @@ async function save() {
     });
     storageError.value = "";
   } catch (e) {
-    storageError.value = storageBlocked ? BLOCKED_MESSAGE : /quota/i.test(String(e)) ? "Browser storage is full: these files will not be remembered after you close the tab." : "These files could not be saved in the browser and will not be remembered.";
+    storageError.value = storageBlocked
+      ? BLOCKED_MESSAGE
+      : /quota/i.test(String(e))
+        ? "Browser storage is full: these files will not be remembered after you close the tab."
+        : "These files could not be saved in the browser and will not be remembered.";
   } finally {
     saving--;
   }

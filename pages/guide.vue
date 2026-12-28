@@ -6,7 +6,8 @@ import { PROFILES } from "~/utils/md/parser";
 import { addHeadingAnchors, hydrateCode, hydrateMath, hydrateMermaid } from "~/utils/md/hydrate";
 import { FAQ, GUIDE_END, GUIDE_INTRO, GUIDE_SECTIONS, REFERENCE, SHORTCUTS } from "~/utils/md/guide";
 
-const DESC = "How to use mdview, the in-browser Markdown viewer: opening files, folders, zips and GitHub links; reading, editing, styling, Markdown flavours with a syntax reference, exporting to PDF and HTML, privacy and keyboard shortcuts.";
+const DESC =
+  "How to use mdview, the in-browser Markdown viewer: opening files, folders, zips and GitHub links; reading, editing, styling, Markdown flavours with a syntax reference, exporting to PDF and HTML, privacy and keyboard shortcuts.";
 const URL_ = "https://mdview.martin-sivak.com/guide";
 useHead({
   title: "Guide: how to use mdview · mdview",
@@ -156,7 +157,9 @@ onMounted(async () => {
             <table>
               <tbody>
                 <tr v-for="[k, d] in SHORTCUTS" :key="k">
-                  <td><kbd>{{ k }}</kbd></td>
+                  <td>
+                    <kbd>{{ k }}</kbd>
+                  </td>
                   <td>{{ d }}</td>
                 </tr>
               </tbody>

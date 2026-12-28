@@ -8,7 +8,16 @@ import { sanitizeForExport } from "../../utils/md/render";
 
 describe("style values", () => {
   it("accepts ordinary CSS values, presets and fonts", () => {
-    for (const v of ["1.2em", "#333", "rgb(1 2 3 / 50%)", "calc((1em + 2px) * 2)", "clamp(1rem, 2vw, 3rem)", "var(--md-ink)", "1px solid color-mix(in srgb, red 20%, transparent)", '"Iowan Old Style", serif'])
+    for (const v of [
+      "1.2em",
+      "#333",
+      "rgb(1 2 3 / 50%)",
+      "calc((1em + 2px) * 2)",
+      "clamp(1rem, 2vw, 3rem)",
+      "var(--md-ink)",
+      "1px solid color-mix(in srgb, red 20%, transparent)",
+      '"Iowan Old Style", serif',
+    ])
       expect(safeValue(v), v).toBe(v);
     for (const f of FONTS) expect(safeValue(f.value), f.value).toBe(f.value);
     for (const p of PRESETS) for (const el of Object.values(p.styles)) for (const v of Object.values(el)) if (v) expect(safeValue(v), `${p.id}: ${v}`).toBe(v);
@@ -39,7 +48,11 @@ describe("style values", () => {
   });
 
   it("drops unsafe values from imported files and compiled CSS", () => {
-    const json = JSON.stringify({ mdview: "styles", preset: "mdview", overrides: { h1: { color: "red", background: 'image-set("https://x.test/p.png" 1x)' } } });
+    const json = JSON.stringify({
+      mdview: "styles",
+      preset: "mdview",
+      overrides: { h1: { color: "red", background: 'image-set("https://x.test/p.png" 1x)' } },
+    });
     const { overrides } = parseStyleFile(json);
     expect(overrides.h1).toEqual({ color: "red" });
     const css = compileStyles({ h1: { background: "image-set('//x.test/p.png' 1x)", color: "blue" } });
@@ -56,7 +69,14 @@ describe("style values", () => {
 
 describe("saved settings", () => {
   it("falls back to the default per field", () => {
-    const s = sanitizeSettings({ styles: null, showTree: "no", profile: "nope", preset: "paper", featureOverrides: { math: false, bogus: true, tables: "x" }, editLayout: "sideways" });
+    const s = sanitizeSettings({
+      styles: null,
+      showTree: "no",
+      profile: "nope",
+      preset: "paper",
+      featureOverrides: { math: false, bogus: true, tables: "x" },
+      editLayout: "sideways",
+    });
     expect(s.styles).toEqual({});
     expect(s.showTree).toBe(true);
     expect(s.profile).toBe(DEFAULTS.profile);
@@ -87,7 +107,8 @@ describe("remote targets", () => {
     expect(parseTarget("http://example.com/x.md")).toEqual({ kind: "url", url: "http://example.com/x.md" });
   });
   it("refuses other schemes with a clear message", () => {
-    for (const v of ["ftp://x.test/y.md", "javascript:alert(1)", "data:text/plain,hi", "file:///etc/passwd"]) expect(() => parseTarget(v), v).toThrow(/Only http:\/\/ and https:\/\/ links/);
+    for (const v of ["ftp://x.test/y.md", "javascript:alert(1)", "data:text/plain,hi", "file:///etc/passwd"])
+      expect(() => parseTarget(v), v).toThrow(/Only http:\/\/ and https:\/\/ links/);
     expect(() => parseTarget("not a link")).toThrow(/does not look like a link/);
     expect(() => parseTarget("  ")).toThrow(/Enter a link/);
   });
@@ -154,7 +175,9 @@ describe("export never loads remote resources", () => {
   });
   it("falls back to the placeholder when the fetch fails, is too big or is not a raster image", async () => {
     for (const fetcher of [
-      (async () => { throw new TypeError("CORS"); }) as typeof fetch,
+      (async () => {
+        throw new TypeError("CORS");
+      }) as typeof fetch,
       (async () => new Response(new Uint8Array(64), { headers: { "content-type": "image/png" } })) as typeof fetch,
       (async () => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } })) as typeof fetch,
     ]) {
@@ -168,7 +191,10 @@ describe("export never loads remote resources", () => {
   it("embeds a small remote image as a data URI", async () => {
     const root = document.createElement("div");
     root.innerHTML = '<img src="https://x.test/a.png" alt="A">';
-    await inlineRemoteImages(root, { fetchImages: true, fetcher: (async () => new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } })) as typeof fetch });
+    await inlineRemoteImages(root, {
+      fetchImages: true,
+      fetcher: (async () => new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } })) as typeof fetch,
+    });
     expect(root.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
   });
 });
@@ -260,13 +286,21 @@ describe("zips opened from a link", async () => {
 
   it("fails with a clear message when nothing usable remains", async () => {
     const zip = zipSync({ "README.md": new Uint8Array(11 * 1024 * 1024) }, { level: 9 });
-    await expect(loadRemote("https://x.test/a.zip", (async () => new Response(zip)) as typeof fetch)).rejects.toThrow("Nothing in that zip could be opened. Skipped: README.md (larger than 10 MB)");
+    await expect(loadRemote("https://x.test/a.zip", (async () => new Response(zip)) as typeof fetch)).rejects.toThrow(
+      "Nothing in that zip could be opened. Skipped: README.md (larger than 10 MB)",
+    );
   });
 
   it("applies the link limits to GitHub trees", async () => {
     const f = (async (u: string) => {
       if (u.includes("/git/trees/"))
-        return Response.json({ tree: [{ path: "README.md", type: "blob", size: 60 * 1024 * 1024 }, { path: "docs/a.md", type: "blob", size: 10 }, { path: "img/x.png", type: "blob", size: 30 * 1024 * 1024 }] });
+        return Response.json({
+          tree: [
+            { path: "README.md", type: "blob", size: 60 * 1024 * 1024 },
+            { path: "docs/a.md", type: "blob", size: 10 },
+            { path: "img/x.png", type: "blob", size: 30 * 1024 * 1024 },
+          ],
+        });
       return new Response("# A");
     }) as typeof fetch;
     const r = await loadRemote("https://github.com/o/r/tree/main", f);
@@ -395,7 +429,15 @@ describe("zip names and one shared reader", async () => {
     }
     return (c ^ 0xffffffff) >>> 0;
   };
-  interface E { name: Uint8Array; data?: Uint8Array; flags?: number; extra?: Uint8Array; offset?: number; method?: number; size?: number }
+  interface E {
+    name: Uint8Array;
+    data?: Uint8Array;
+    flags?: number;
+    extra?: Uint8Array;
+    offset?: number;
+    method?: number;
+    size?: number;
+  }
   /** A minimal zip writer: stored entries, raw name bytes, optional extra field, optional shared offset */
   function build(entries: E[]): Uint8Array {
     const parts: Uint8Array[] = [];
@@ -450,7 +492,7 @@ describe("zip names and one shared reader", async () => {
     parts.push(end);
     const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
     let o = 0;
-    for (const p of parts) out.set(p, o), (o += p.length);
+    for (const p of parts) (out.set(p, o), (o += p.length));
     return out;
   }
   const bytes = (...xs: (string | number[])[]) => new Uint8Array(xs.flatMap((x) => (typeof x === "string" ? [...strToU8(x)] : x)));
@@ -468,7 +510,8 @@ describe("zip names and one shared reader", async () => {
       { name: bytes("proj/sub/caf", [0x82], ".md"), data: strToU8("# b") },
       { name: bytes("proj/sub/", [0x80], "uro.md"), data: strToU8("# c") },
     ]);
-    for (const r of [readZipSync(zip), readLinkZip(zip, REMOTE_LIMITS)]) expect(r.files.map((f) => f.path).sort()).toEqual(["sub/café ü.md", "sub/café.md", "sub/Çuro.md"]);
+    for (const r of [readZipSync(zip), readLinkZip(zip, REMOTE_LIMITS)])
+      expect(r.files.map((f) => f.path).sort()).toEqual(["sub/café ü.md", "sub/café.md", "sub/Çuro.md"]);
   });
 
   it("honours the Info-ZIP Unicode Path field only while its checksum matches", () => {
@@ -520,7 +563,13 @@ describe("zip names and one shared reader", async () => {
 
   it("applies the local limits and budget (checked with small sizes)", () => {
     const files: E[] = [];
-    for (let i = 0; i < 6; i++) files.push({ name: strToU8(`f${i}.md`), data: deflateSync(new Uint8Array(2 * 1024 * 1024).fill(97 + i), { level: 1 }), method: 8, size: 2 * 1024 * 1024 });
+    for (let i = 0; i < 6; i++)
+      files.push({
+        name: strToU8(`f${i}.md`),
+        data: deflateSync(new Uint8Array(2 * 1024 * 1024).fill(97 + i), { level: 1 }),
+        method: 8,
+        size: 2 * 1024 * 1024,
+      });
     files.push({ name: strToU8("big.md"), data: deflateSync(new Uint8Array(4 * 1024 * 1024), { level: 1 }), method: 8, size: 4 * 1024 * 1024 });
     const zip = build(files);
     const t = performance.now();

@@ -47,7 +47,30 @@ export function renderMarkdown(src: string, features: FeatureSet, purify: typeof
 // ---------------------------------------------------------------- sanitise ---
 
 /** CSS functions a style attribute may use: colours, sizes and gradients, none of which can load anything */
-const CSS_FUNCS = new Set(["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "var", "calc", "min", "max", "clamp", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient"]);
+const CSS_FUNCS = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "color",
+  "color-mix",
+  "var",
+  "calc",
+  "min",
+  "max",
+  "clamp",
+  "linear-gradient",
+  "radial-gradient",
+  "conic-gradient",
+  "repeating-linear-gradient",
+  "repeating-radial-gradient",
+  "repeating-conic-gradient",
+]);
 
 /**
  * A style attribute with only what cannot load resources or escape the
@@ -153,16 +176,65 @@ const CONFIG = {
   // documents may not script, frame, submit or restyle the page, nor load
   // media from other sites behind the remote-images setting
   FORBID_TAGS: [
-    "style", "form", "button", "select", "textarea", "iframe", "frame", "frameset", "object", "embed", "link", "meta", "base", "template", "dialog", "noscript",
-    "video", "audio", "source", "track", "picture", "image", "feimage", "feImage",
+    "style",
+    "form",
+    "button",
+    "select",
+    "textarea",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "link",
+    "meta",
+    "base",
+    "template",
+    "dialog",
+    "noscript",
+    "video",
+    "audio",
+    "source",
+    "track",
+    "picture",
+    "image",
+    "feimage",
+    "feImage",
   ],
   // popover and invoker attributes would let a document open or toggle
   // elements outside itself, layered over the app
-  FORBID_ATTR: ["formaction", "action", "autofocus", "srcset", "poster", "background", "ping", "lowsrc", "dynsrc", "popover", "popovertarget", "popovertargetaction", "command", "commandfor", "interestfor"],
+  FORBID_ATTR: [
+    "formaction",
+    "action",
+    "autofocus",
+    "srcset",
+    "poster",
+    "background",
+    "ping",
+    "lowsrc",
+    "dynsrc",
+    "popover",
+    "popovertarget",
+    "popovertargetaction",
+    "command",
+    "commandfor",
+    "interestfor",
+  ],
   // only the data attributes the renderer emits: the click handlers trust the
   // ones resolveLinks sets afterwards (data-internal, data-download, …)
   ALLOW_DATA_ATTR: false,
-  ADD_ATTR: ["data-line", "data-task-line", "data-task-key", "data-lang", "data-callout", "data-wikilink", "data-wikiembed", "data-wikiembed-note", "open", "dir"],
+  ADD_ATTR: [
+    "data-line",
+    "data-task-line",
+    "data-task-key",
+    "data-lang",
+    "data-callout",
+    "data-wikilink",
+    "data-wikiembed",
+    "data-wikiembed-note",
+    "open",
+    "dir",
+  ],
   ALLOW_UNKNOWN_PROTOCOLS: false,
   // DOMPurify would drop every id that matches a document property, so
   // headings named Title, Links or Images lost their anchors; the hook above

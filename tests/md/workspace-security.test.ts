@@ -45,7 +45,10 @@ describe("images are shown by their bytes", () => {
     expect(text).not.toMatch(/script|onload/);
   });
   it("the same from a zip, and HTML under x.png is not shown at all", async () => {
-    const zip = new File([zipSync({ "a/pic.png": strToU8(EVIL_SVG), "a/x.png": strToU8("<!doctype html><script>alert(1)</script>"), "a/real.png": PNG })], "imgs.zip");
+    const zip = new File(
+      [zipSync({ "a/pic.png": strToU8(EVIL_SVG), "a/x.png": strToU8("<!doctype html><script>alert(1)</script>"), "a/real.png": PNG })],
+      "imgs.zip",
+    );
     const r = await ws.fromFileList([zip], { add: true });
     await ws.addFiles(r.files);
     expect(await shown(ws, "imgs/pic.png")!.text()).not.toMatch(/script|onload/);
@@ -85,7 +88,10 @@ describe("images are shown by their bytes", () => {
   });
   it("files opened during a restore wait for it, then get the unsaved-edits question", async () => {
     let release!: () => void;
-    idb.get = () => new Promise((res) => (release = () => res({ files: [{ path: "old.md", kind: "md", text: "edited", size: 6, dirty: true }], current: "old.md", label: "Old" })));
+    idb.get = () =>
+      new Promise(
+        (res) => (release = () => res({ files: [{ path: "old.md", kind: "md", text: "edited", size: 6, dirty: true }], current: "old.md", label: "Old" })),
+      );
     const ask = vi.fn(() => false);
     vi.stubGlobal("confirm", ask);
     const pending = ws.restore();

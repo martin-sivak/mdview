@@ -3,7 +3,9 @@ import { defineConfig } from "vitest/config";
 // On a build machine (Vercel sets VERCEL, most CI sets CI) test files run one
 // at a time in child processes: in parallel they can starve a small runner and
 // vitest aborts with an RPC timeout ("onTaskUpdate").
-const ci = !!(process.env.VERCEL || process.env.CI);
+// (read through globalThis: the project has no Node type definitions)
+const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
+const ci = !!(env.VERCEL || env.CI);
 
 // The Markdown pipeline (utils/md) is plain TypeScript with no Nuxt or Vue
 // imports, so it is tested without the Nuxt test environment. Files that need

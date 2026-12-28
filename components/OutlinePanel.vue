@@ -17,7 +17,11 @@ const minutes = computed(() => Math.max(1, Math.round(props.words / 230)));
 let cache: { sc: HTMLElement; items: Heading[]; list: { id: string; el: Element }[] } | null = null;
 function headingEls(sc: HTMLElement): { id: string; el: Element }[] {
   const c = cache;
-  const live = c && c.sc === sc && c.items === items.value && (c.list.length === 0 ? items.value.length === 0 : c.list[0]!.el.isConnected && c.list[c.list.length - 1]!.el.isConnected);
+  const live =
+    c &&
+    c.sc === sc &&
+    c.items === items.value &&
+    (c.list.length === 0 ? items.value.length === 0 : c.list[0]!.el.isConnected && c.list[c.list.length - 1]!.el.isConnected);
   if (live) return c.list;
   const byId = new Map<string, Element>();
   for (const el of Array.from(sc.querySelectorAll("[id]"))) if (!byId.has(el.id)) byId.set(el.id, el);

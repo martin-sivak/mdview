@@ -60,7 +60,8 @@ function build(files: Record<string, string>, path: string, extra: { remoteImage
 }
 
 /** data-task-line of every enabled checkbox */
-const taskLinesOf = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLInputElement>("input[type=checkbox]")).map((c) => (c.disabled ? null : Number(c.getAttribute("data-task-line"))));
+const taskLinesOf = (root: HTMLElement) =>
+  Array.from(root.querySelectorAll<HTMLInputElement>("input[type=checkbox]")).map((c) => (c.disabled ? null : Number(c.getAttribute("data-task-line"))));
 
 describe("1. %% comments leave code and math alone", () => {
   it("does not swallow the document from %% in inline code or math", () => {
@@ -89,8 +90,18 @@ describe("1. %% comments leave code and math alone", () => {
     expect(out.split("\n")[4]).toBe("- [ ] task");
   });
   it("stays linear on many unmatched openers", () => {
-    expectLinear("unmatched openers", (n) => "%% " + "`a $b ".repeat(n) + " %% end", (src) => stripObsidianComments(src), 20_000);
-    expectLinear("unmatched openers outside a comment", (n) => "`a $b <pre ](x ".repeat(n) + " %% end %%", (src) => stripObsidianComments(src), 20_000);
+    expectLinear(
+      "unmatched openers",
+      (n) => "%% " + "`a $b ".repeat(n) + " %% end",
+      (src) => stripObsidianComments(src),
+      20_000,
+    );
+    expectLinear(
+      "unmatched openers outside a comment",
+      (n) => "`a $b <pre ](x ".repeat(n) + " %% end %%",
+      (src) => stripObsidianComments(src),
+      20_000,
+    );
   });
 });
 
@@ -126,14 +137,17 @@ describe("2/3. task checkboxes toggle their own source line", () => {
     expect(toggleTaskLine(src, 99, true)).toBeNull();
   });
   it("embedded tasks are read-only and host tasks keep their lines", () => {
-    const { root } = build({ "host.md": "# Host\n\n![[other]]\n\n![[other#Sec]]\n\n- [ ] host task", "other.md": "- [ ] other task\n\n## Sec\n\n- [ ] sec task" }, "host.md");
+    const { root } = build(
+      { "host.md": "# Host\n\n![[other]]\n\n![[other#Sec]]\n\n- [ ] host task", "other.md": "- [ ] other task\n\n## Sec\n\n- [ ] sec task" },
+      "host.md",
+    );
     expect(taskLinesOf(root)).toEqual([null, null, null, 6]);
   });
 });
 
 describe("4. DOM-property heading ids", () => {
   it("keeps ids like title, links, forms; still blocks clobbering on img/form", () => {
-    const h = html("## Title\n\n## Links\n\n## Forms\n\n## Location\n\n<img name=\"cookie\" id=\"body\" src=\"a.png\">");
+    const h = html('## Title\n\n## Links\n\n## Forms\n\n## Location\n\n<img name="cookie" id="body" src="a.png">');
     for (const id of ["title", "links", "forms", "location"]) expect(h).toContain(`id="${id}"`);
     expect(h).not.toContain('name="cookie"');
     expect(h).not.toContain('id="body"');
@@ -145,7 +159,9 @@ describe("4. DOM-property heading ids", () => {
 
 describe("5/7/8. embedded notes", () => {
   it("resolve their links and images against their own folder", () => {
-    const { root, report } = build({ "host.md": "![[b]]", "sub/b.md": "![pic](pic.png)\n[sibling](c.md)", "sub/c.md": "# C" }, "host.md", { images: ["sub/pic.png"] });
+    const { root, report } = build({ "host.md": "![[b]]", "sub/b.md": "![pic](pic.png)\n[sibling](c.md)", "sub/c.md": "# C" }, "host.md", {
+      images: ["sub/pic.png"],
+    });
     expect(root.querySelector("img")!.getAttribute("src")).toBe("blob:test/sub/pic.png");
     expect(root.querySelector(".wikiembed-box a[href='#/sub/c.md']")!.getAttribute("data-internal")).toBe("sub/c.md");
     expect(report.missingImages).toEqual([]);
@@ -240,7 +256,12 @@ describe("14. hydration in slices", () => {
     const items = Array.from({ length: 1000 }, (_, i) => i);
     let done = 0;
     let stop = false;
-    const p = inChunks(items, () => done++, () => stop, 100);
+    const p = inChunks(
+      items,
+      () => done++,
+      () => stop,
+      100,
+    );
     expect(done).toBe(100); // the first slice runs synchronously, then it yields
     stop = true;
     expect(await p).toBe(false);
@@ -253,11 +274,18 @@ describe("14. hydration in slices", () => {
 
 describe("A. nothing loads before references are resolved", () => {
   it("builds detached; the live element only receives resolved images", () => {
-    const { root } = build({ "a.md": "![r](https://evil.example/t.png) ![m](pics/secret3.png) ![ok](img.png)" }, "a.md", { remoteImages: false, images: ["img.png"] });
+    const { root } = build({ "a.md": "![r](https://evil.example/t.png) ![m](pics/secret3.png) ![ok](img.png)" }, "a.md", {
+      remoteImages: false,
+      images: ["img.png"],
+    });
     expect(root.ownerDocument).not.toBe(document);
     const live = document.createElement("div");
     let seen: string[] = [];
-    Object.defineProperty(live, "innerHTML", { set: () => { throw new Error("innerHTML on the live element"); } });
+    Object.defineProperty(live, "innerHTML", {
+      set: () => {
+        throw new Error("innerHTML on the live element");
+      },
+    });
     const orig = live.replaceChildren.bind(live);
     live.replaceChildren = (...nodes: (Node | string)[]) => {
       const tmp = document.createElement("div");
@@ -285,27 +313,47 @@ describe("B/D. links and direction", () => {
 
 describe("S. security", () => {
   it("S1: document classes cannot borrow the app's utility classes", () => {
-    const d = frag(html('[Session expired](https://evil.example){.fixed .inset-0 .z-50}\n\n::: {.fixed .inset-0}\nx\n:::\n\n<div class="fixed inset-0 callout-note">y</div>'));
+    const d = frag(
+      html(
+        '[Session expired](https://evil.example){.fixed .inset-0 .z-50}\n\n::: {.fixed .inset-0}\nx\n:::\n\n<div class="fixed inset-0 callout-note">y</div>',
+      ),
+    );
     for (const el of Array.from(d.querySelectorAll("[class]"))) for (const c of Array.from(el.classList)) expect(["fixed", "inset-0", "z-50"]).not.toContain(c);
     expect(d.querySelector(".user-fixed")).not.toBeNull();
     // the renderer's own classes survive
     expect(frag(html("> [!tip]\n> x")).querySelector(".callout.callout-tip .callout-title")).not.toBeNull();
   });
   it("S2: style escapes, comments and image-set are refused", () => {
-    for (const style of ["position:/**/fixed", "pos\\ition:fixed", "background:u\\72l(http://x)", "background:image-set('http://x' 1x)", "background:-webkit-image-set('http://x' 1x)", "position: absolute", "z-index: 9", "background: url(http://x)"]) {
+    for (const style of [
+      "position:/**/fixed",
+      "pos\\ition:fixed",
+      "background:u\\72l(http://x)",
+      "background:image-set('http://x' 1x)",
+      "background:-webkit-image-set('http://x' 1x)",
+      "position: absolute",
+      "z-index: 9",
+      "background: url(http://x)",
+    ]) {
       expect(html(`<span style="${style}">s</span>`), style).not.toContain("style=");
     }
-    expect(html('<span style="color: red; background: linear-gradient(red, blue)">s</span>')).toMatch(/style="color: red; background: linear-gradient\(red, blue\)/);
+    expect(html('<span style="color: red; background: linear-gradient(red, blue)">s</span>')).toMatch(
+      /style="color: red; background: linear-gradient\(red, blue\)/,
+    );
   });
   it("S3: media and SVG references that would load remote content are removed", () => {
-    const h = html('<video poster="http://x/p.png" src="http://x/v.mp4"></video><audio src="http://x/a.mp3"></audio><picture><source srcset="http://x/s.png"></picture><table background="http://x/b.png"><tr><td background="http://x/c.png">c</td></tr></table><svg><image href="http://x/i.png"/><filter><feImage href="http://x/f.png"/></filter><use href="http://x/u.svg#a"/><rect fill="url(http://x/f.svg#g)"/></svg><a href="https://x.org" ping="http://x/ping">l</a>');
+    const h = html(
+      '<video poster="http://x/p.png" src="http://x/v.mp4"></video><audio src="http://x/a.mp3"></audio><picture><source srcset="http://x/s.png"></picture><table background="http://x/b.png"><tr><td background="http://x/c.png">c</td></tr></table><svg><image href="http://x/i.png"/><filter><feImage href="http://x/f.png"/></filter><use href="http://x/u.svg#a"/><rect fill="url(http://x/f.svg#g)"/></svg><a href="https://x.org" ping="http://x/ping">l</a>',
+    );
     expect(h).not.toMatch(/http:\/\/x\//);
     // text attributes may mention url() harmlessly
     expect(html('<img alt="url(x) demo" src="a.png">')).toContain('alt="url(x) demo"');
   });
   it("S4: documents cannot supply the data attributes click handlers trust", () => {
-    const h = html('<a data-internal="x.md" data-download="secret.md" data-image="http://x/i.png" data-remote-md="http://x/a.md" data-hash="h" href="#">a</a><span data-remote-src="http://x" data-missing="m">b</span>');
-    for (const a of ["data-internal", "data-download", "data-image", "data-remote-md", "data-hash", "data-remote-src", "data-missing"]) expect(h).not.toContain(a);
+    const h = html(
+      '<a data-internal="x.md" data-download="secret.md" data-image="http://x/i.png" data-remote-md="http://x/a.md" data-hash="h" href="#">a</a><span data-remote-src="http://x" data-missing="m">b</span>',
+    );
+    for (const a of ["data-internal", "data-download", "data-image", "data-remote-md", "data-hash", "data-remote-src", "data-missing"])
+      expect(h).not.toContain(a);
     expect(html("- [ ] t")).toContain("data-task-line");
   });
   it("S5: pathological fenced-div lines and other inline runs parse in linear time", () => {
@@ -320,10 +368,15 @@ describe("S. security", () => {
     ];
     // parsing only: sanitising thousands of elements under jsdom is slow but linear
     for (const [label, make] of cases) {
-      expectLinear(label, make, (src) => {
-        parserFor(ALL).render(src, { lineOffset: 0 });
-        parserFor(GFM).render(src, { lineOffset: 0 });
-      }, 8_000);
+      expectLinear(
+        label,
+        make,
+        (src) => {
+          parserFor(ALL).render(src, { lineOffset: 0 });
+          parserFor(GFM).render(src, { lineOffset: 0 });
+        },
+        8_000,
+      );
     }
   });
 });
@@ -332,7 +385,10 @@ describe("round 2", () => {
   it("1: titled admonitions and fenced-div callouts keep the outline and footnotes", () => {
     for (const src of ['# H\n\n!!! note "Adm"\n    body\n', ":::tip[Docu]\nx\n:::\n\n# H", "::: warning Custom title\nx\n:::\n\n# H"]) {
       const r = renderMarkdown(src, ALL);
-      expect(r.headings.map((h) => h.text), src).toEqual(["H"]);
+      expect(
+        r.headings.map((h) => h.text),
+        src,
+      ).toEqual(["H"]);
     }
     const d = frag(html('!!! note "Admonition[^1]"\n    body\n\nFootnote[^1]\n\n[^1]: note\n'));
     expect(d.querySelector(".callout-label")!.innerHTML).not.toContain("footnotes");
@@ -394,7 +450,12 @@ describe("round 2 security", () => {
     // each size runs several times in a row on equal-length sources, which is
     // what made source-comparing memos quadratic
     for (const s of ["\\(", "\\[", "$", "$$", "\\(a$", "$$a$", "a$$ $", "\\)\\(", "\\[\n", "$$\n"]) {
-      expectLinear(JSON.stringify(s), (n) => s.repeat(Math.ceil(n / s.length)), (src) => parserFor(ALL).render(src, { lineOffset: 0 }), 40_000);
+      expectLinear(
+        JSON.stringify(s),
+        (n) => s.repeat(Math.ceil(n / s.length)),
+        (src) => parserFor(ALL).render(src, { lineOffset: 0 }),
+        40_000,
+      );
     }
     expect(html("\\(x\\) and \\\\(y\\)")).toMatch(/math-inline">x<[\s\S]*\\\(y\\\)|math-inline">x</);
   });
@@ -728,7 +789,14 @@ describe("round 8: ^ids on custom-rendered blocks, linkify tails", () => {
     const { root, enhance } = build({ "h.md": ids.map((x) => `![[b#^${x}]]`).join("\n\n"), "b.md": note }, "h.md");
     expect(root.textContent).not.toContain("Unable to find section");
     const boxes = Array.from(root.querySelectorAll(".wikiembed-box"));
-    expect(boxes.map((b) => b.children[1]?.className)).toEqual(["code-block", "math math-display", "mermaid-block", "callout callout-tip", "callout callout-note", "callout callout-warning"]);
+    expect(boxes.map((b) => b.children[1]?.className)).toEqual([
+      "code-block",
+      "math math-display",
+      "mermaid-block",
+      "callout callout-tip",
+      "callout callout-note",
+      "callout callout-warning",
+    ]);
     expect(boxes[0]!.querySelector("code.language-js")?.textContent).toContain("let a = 1");
     expect(boxes[3]!.querySelector(".callout-label")?.textContent).toBe("Tips");
     expect(boxes[3]!.querySelector(".callout-body")?.textContent).toContain("body");
@@ -751,7 +819,10 @@ describe("round 8: ^ids on custom-rendered blocks, linkify tails", () => {
     expect(frag(renderMarkdown("plain\n\n^p1", ALL).html).querySelector("p")!.id).toBe("^p1");
   });
 
-  for (const [name, f] of [["GitHub", PROFILES.gfm.features], ["Everything", ALL]] as const) {
+  for (const [name, f] of [
+    ["GitHub", PROFILES.gfm.features],
+    ["Everything", ALL],
+  ] as const) {
     it(`${name}: closing ~ markers are not part of a bare link`, () => {
       expect(renderMarkdown("~~https://s.com~~", f).html).toContain('<s><a href="https://s.com">https://s.com</a></s>');
       expect(renderMarkdown("x https://t.com~ y", f).html).toContain('<a href="https://t.com">https://t.com</a>~ y');
@@ -760,7 +831,9 @@ describe("round 8: ^ids on custom-rendered blocks, linkify tails", () => {
   }
   it("Everything: closing == markers are not part of a bare link", () => {
     expect(renderMarkdown("==https://m.com==", ALL).html).toContain('<mark><a href="https://m.com">https://m.com</a></mark>');
-    expect(renderMarkdown("~~https://s.com~~ and ==https://m.com==", ALL).html).toMatch(/<s><a href="https:\/\/s\.com">[^<]*<\/a><\/s> and <mark><a href="https:\/\/m\.com">/);
+    expect(renderMarkdown("~~https://s.com~~ and ==https://m.com==", ALL).html).toMatch(
+      /<s><a href="https:\/\/s\.com">[^<]*<\/a><\/s> and <mark><a href="https:\/\/m\.com">/,
+    );
   });
   it("a single trailing = stays in the URL in every profile", () => {
     for (const f of [PROFILES.gfm.features, ALL]) {
@@ -788,7 +861,8 @@ describe("round 8 security: wiki-link lookup by name", () => {
       const key = hasExt ? pl : pl.replace(/\.[^/.]+$/, "");
       return key === lower || key.endsWith("/" + lower);
     });
-    if (candidates.length === 0) for (const p of paths.filter((p) => ok(p) && (hasExt ? basename(p) : stem(p)).toLowerCase() === basename(lower))) candidates.push(p);
+    if (candidates.length === 0)
+      for (const p of paths.filter((p) => ok(p) && (hasExt ? basename(p) : stem(p)).toLowerCase() === basename(lower))) candidates.push(p);
     if (candidates.length <= 1) return candidates[0];
     const dir = dirname(from);
     const near = candidates.find((p) => dirname(p) === dir);
@@ -796,19 +870,75 @@ describe("round 8 security: wiki-link lookup by name", () => {
   }
 
   const paths = [
-    "Note.md", "a/Note.md", "a/b/Note.md", "b/note.MD", "a/b/c/Deep Note.md", "v1.2 notes.md", "x/v1.2 notes.md",
-    "img/pic.png", "a/pic.png", "pic.PNG", "docs/file.pdf", "a/a/a.md", "a/a.md", "a.md", "Z/a.markdown",
-    "dup/x.md", "dup/x.md", "index.md", "p/index.md", "q/index.md", "r/s/index.md", "a/Note.txt", ".md", "a/.hidden.md",
+    "Note.md",
+    "a/Note.md",
+    "a/b/Note.md",
+    "b/note.MD",
+    "a/b/c/Deep Note.md",
+    "v1.2 notes.md",
+    "x/v1.2 notes.md",
+    "img/pic.png",
+    "a/pic.png",
+    "pic.PNG",
+    "docs/file.pdf",
+    "a/a/a.md",
+    "a/a.md",
+    "a.md",
+    "Z/a.markdown",
+    "dup/x.md",
+    "dup/x.md",
+    "index.md",
+    "p/index.md",
+    "q/index.md",
+    "r/s/index.md",
+    "a/Note.txt",
+    ".md",
+    "a/.hidden.md",
   ];
   const names = [
-    "Note", "note", "Note.md", "a/Note", "b/Note", "a/b/Note", "/a/Note", "a\\Note", "NOTE.MD", "Deep Note", "c/Deep Note",
-    "v1.2 notes", "v1.2 notes.md", "pic.png", "a/pic.png", "PIC.png", "pic", "file.pdf", "file", "a", "a/a", "a.md", "a/a/a",
-    "x", "dup/x", "index", "s/index", "missing", "Note.txt", "a/Note.txt", ".md", ".hidden", "", "b/", "Z/a",
+    "Note",
+    "note",
+    "Note.md",
+    "a/Note",
+    "b/Note",
+    "a/b/Note",
+    "/a/Note",
+    "a\\Note",
+    "NOTE.MD",
+    "Deep Note",
+    "c/Deep Note",
+    "v1.2 notes",
+    "v1.2 notes.md",
+    "pic.png",
+    "a/pic.png",
+    "PIC.png",
+    "pic",
+    "file.pdf",
+    "file",
+    "a",
+    "a/a",
+    "a.md",
+    "a/a/a",
+    "x",
+    "dup/x",
+    "index",
+    "s/index",
+    "missing",
+    "Note.txt",
+    "a/Note.txt",
+    ".md",
+    ".hidden",
+    "",
+    "b/",
+    "Z/a",
   ];
   const froms = ["h.md", "a/h.md", "a/b/h.md", "b/h.md", "p/h.md", "q/h.md", "r/s/h.md", "nowhere/deep/h.md"];
 
   it("gives the same answers as the old scan", () => {
-    for (const name of names) for (const from of froms) for (const img of [false, true]) expect(findByName(name, from, paths, img), `${name} from ${from} img=${img}`).toBe(oldFindByName(name, from, paths, img));
+    for (const name of names)
+      for (const from of froms)
+        for (const img of [false, true])
+          expect(findByName(name, from, paths, img), `${name} from ${from} img=${img}`).toBe(oldFindByName(name, from, paths, img));
   });
 
   it("notices a new path list", () => {
@@ -838,7 +968,12 @@ describe("round 8 security: wiki-link lookup by name", () => {
     const html = renderMarkdown(doc, ALL).html;
     const time = (ws: string[]) => {
       const s = performance.now();
-      buildDocument({ html, features: ALL, noteText: () => undefined, link: { path: "h.md", paths: ws, has: () => false, urlFor: () => undefined, remoteImages: false } });
+      buildDocument({
+        html,
+        features: ALL,
+        noteText: () => undefined,
+        link: { path: "h.md", paths: ws, has: () => false, urlFor: () => undefined, remoteImages: false },
+      });
       return performance.now() - s;
     };
     const empty = time([]);
@@ -852,11 +987,41 @@ describe("round 8 sweep: inline attrs in linear time", () => {
   const oldMd = new MarkdownIt({ html: true, linkify: true }).use(attrsPlugin, { rule: [...RULES, "inline"] });
   const newMd = new MarkdownIt({ html: true, linkify: true }).use(attrsPlugin, { rule: [...RULES] }).use(inlineAttrs);
   const cases = [
-    "*a*{.c}", "**b**{#x .y}", "`code`{.c}", "![alt](p.png){width=50 .r}", "[a](u){.c target=_blank}", "[a]{.c}",
-    "*a*{.c} rest", "*a*{.c}{.d}", "`a`{.c}{.d} t", "`a`{.c}", "**a *b*{.i}**{.s}", "x *a*{ .c } y", "*a*{.}", "*a*{#}", "*a*{}",
-    '*a*{title="x}y"}', '*a*{title="q \\" z"} t', "*a*{.c}}", "*a* {.c}", "# Head *x*{.e} {#h}", "para *a*{.c}\n{.p}", "- *i*{.c}\n- `j`{.d}",
-    "| *a*{.c} |\n|---|\n| `b`{.d} |", "*a*{onclick=alert(1)}", "[l](u){href=javascript:alert(1)}", "~~s~~{.c} ==m==", "<b>h</b>{.c}", "![a](b)![c](d){.e}",
-    "*a*{.c}\n\n**b**{.d}", "`a``b`{.c}", "*a*\n{.c}", "text {.c} *a*{.d} end", "***a***{.c}", "_a_{data-x=1}", "*a*{.c} *b*{.d} *c*{.e}",
+    "*a*{.c}",
+    "**b**{#x .y}",
+    "`code`{.c}",
+    "![alt](p.png){width=50 .r}",
+    "[a](u){.c target=_blank}",
+    "[a]{.c}",
+    "*a*{.c} rest",
+    "*a*{.c}{.d}",
+    "`a`{.c}{.d} t",
+    "`a`{.c}",
+    "**a *b*{.i}**{.s}",
+    "x *a*{ .c } y",
+    "*a*{.}",
+    "*a*{#}",
+    "*a*{}",
+    '*a*{title="x}y"}',
+    '*a*{title="q \\" z"} t',
+    "*a*{.c}}",
+    "*a* {.c}",
+    "# Head *x*{.e} {#h}",
+    "para *a*{.c}\n{.p}",
+    "- *i*{.c}\n- `j`{.d}",
+    "| *a*{.c} |\n|---|\n| `b`{.d} |",
+    "*a*{onclick=alert(1)}",
+    "[l](u){href=javascript:alert(1)}",
+    "~~s~~{.c} ==m==",
+    "<b>h</b>{.c}",
+    "![a](b)![c](d){.e}",
+    "*a*{.c}\n\n**b**{.d}",
+    "`a``b`{.c}",
+    "*a*\n{.c}",
+    "text {.c} *a*{.d} end",
+    "***a***{.c}",
+    "_a_{data-x=1}",
+    "*a*{.c} *b*{.d} *c*{.e}",
   ];
   it("renders exactly as the plugin's inline rule did", () => {
     for (const c of cases) expect(newMd.render(c), c).toBe(oldMd.render(c));
@@ -864,7 +1029,7 @@ describe("round 8 sweep: inline attrs in linear time", () => {
   it("matches on generated mixes", () => {
     const parts = ["*a*", "**b**", "`c`", "![i](p)", "[l](u)", "{.x}", "{#y}", "{k=v}", '{t="a}b"}', " ", "t", "\n", "_e_", "{.z}{.w}", "}", "{"];
     let seed = 7;
-    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % parts.length);
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % parts.length;
     for (let i = 0; i < 2000; i++) {
       const src = Array.from({ length: 1 + (i % 12) }, () => parts[rnd()]).join("");
       expect(newMd.render(src), JSON.stringify(src)).toBe(oldMd.render(src));
@@ -883,7 +1048,8 @@ describe("round 8 sweep: inline attrs in linear time", () => {
 });
 
 describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
-  const table = (cols: number, rows: string[] = []) => "| " + Array.from({ length: cols }, (_, i) => `h${i}`).join(" | ") + " |\n|" + "-|".repeat(cols) + "\n" + rows.map((r) => r + "\n").join("");
+  const table = (cols: number, rows: string[] = []) =>
+    "| " + Array.from({ length: cols }, (_, i) => `h${i}`).join(" | ") + " |\n|" + "-|".repeat(cols) + "\n" + rows.map((r) => r + "\n").join("");
 
   it("shows the first 1000 columns and says how many more there are", () => {
     const d = frag(renderMarkdown(table(1003, ["| a | b |", "| " + "x | ".repeat(1002)]), ALL).html);
@@ -909,7 +1075,12 @@ describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
     expect(h).toContain("…99,000 more columns");
   }, 30000);
   it("tables of growing width render in linear time", () => {
-    expectLinear("wide table", (n) => "| " + "a | ".repeat(n) + "\n|" + "-|".repeat(n) + "\n", (s) => renderMarkdown(s, ALL), 20000);
+    expectLinear(
+      "wide table",
+      (n) => "| " + "a | ".repeat(n) + "\n|" + "-|".repeat(n) + "\n",
+      (s) => renderMarkdown(s, ALL),
+      20000,
+    );
   }, 60000);
 
   it("raw HTML past the depth limit shows as text", () => {

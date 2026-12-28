@@ -38,7 +38,8 @@ export function parseTarget(input: string): RemoteTarget {
     throw new Error("That does not look like a link. Enter an address such as https://github.com/owner/repo");
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only http:// and https:// links can be opened");
-  if (!u.hostname.includes(".") && u.hostname !== "localhost" && !u.hostname.startsWith("[")) throw new Error("That does not look like a link. Enter an address such as https://github.com/owner/repo");
+  if (!u.hostname.includes(".") && u.hostname !== "localhost" && !u.hostname.startsWith("["))
+    throw new Error("That does not look like a link. Enter an address such as https://github.com/owner/repo");
   const parts = u.pathname.split("/").filter(Boolean).map(safeDecode);
   if (u.hostname === "github.com" && parts.length >= 2) {
     const [owner, repo] = [parts[0]!, parts[1]!.replace(/\.git$/, "")];
@@ -84,7 +85,9 @@ async function get(url: string, f: Fetcher, init?: RequestInit): Promise<Respons
   if (res.status === 403 && /api\.github\.com/.test(url) && res.headers.get("x-ratelimit-remaining") === "0") {
     const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
     const mins = reset ? Math.max(1, Math.ceil((reset - Date.now()) / 60000)) : 60;
-    throw new Error(`GitHub allows 60 unauthenticated API requests an hour from your network and they are used up. Try again in about ${mins} min, or open a single file's link.`);
+    throw new Error(
+      `GitHub allows 60 unauthenticated API requests an hour from your network and they are used up. Try again in about ${mins} min, or open a single file's link.`,
+    );
   }
   if (res.status === 404) throw new Error("Not found (404). Private repositories cannot be opened without signing in to GitHub.");
   if (!res.ok) throw new Error(`The server answered ${res.status} ${res.statusText}`);
@@ -181,7 +184,12 @@ export async function loadRemote(
     if (isZip) {
       // link zips get the link limits, checked entry by entry (see linkZip.ts)
       const { files, skipped } = readLinkZip(bytes, REMOTE_LIMITS);
-      if (files.length === 0) throw new Error(skipped.length ? `Nothing in that zip could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}` : "That zip is empty");
+      if (files.length === 0)
+        throw new Error(
+          skipped.length
+            ? `Nothing in that zip could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}`
+            : "That zip is empty",
+        );
       return { files, label: nameFromUrl(t.url), skipped };
     }
     if (/text\/html/.test(type) && !isMarkdown(nameFromUrl(t.url))) {
@@ -242,14 +250,17 @@ export async function loadRemote(
         // the listed size is checked above; this holds even if the file changed since
         files.push(makeFile(name(e.path), await readCapped(res, capOf(e.path))));
       } catch (err) {
-        skipped.push(`${name(e.path)} (${/larger than/.test((err as Error)?.message) ? `larger than ${Math.round(capOf(e.path) / MB)} MB` : "could not be fetched"})`);
+        skipped.push(
+          `${name(e.path)} (${/larger than/.test((err as Error)?.message) ? `larger than ${Math.round(capOf(e.path) / MB)} MB` : "could not be fetched"})`,
+        );
       }
       onProgress?.(++done, picked.length);
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
   signal?.throwIfAborted();
-  if (!files.some((f) => f.kind === "md")) throw new Error(`None of the Markdown files there could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}`);
+  if (!files.some((f) => f.kind === "md"))
+    throw new Error(`None of the Markdown files there could be opened. Skipped: ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? "…" : ""}`);
   return { files, label: `${t.owner}/${t.repo}${t.path ? "/" + t.path : ""}`, skipped };
 }
 

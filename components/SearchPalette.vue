@@ -63,7 +63,13 @@ const results = computed<Hit[]>(() => {
         n++;
         const l = lines[i]!;
         const start = Math.max(0, idx - 40);
-        hits.push({ path: p, line: i, before: (start > 0 ? "…" : "") + l.slice(start, idx), match: l.slice(idx, idx + query.length), after: l.slice(idx + query.length, idx + query.length + 80) });
+        hits.push({
+          path: p,
+          line: i,
+          before: (start > 0 ? "…" : "") + l.slice(start, idx),
+          match: l.slice(idx, idx + query.length),
+          after: l.slice(idx + query.length, idx + query.length + 80),
+        });
         if (hits.length >= 60) break;
       }
       if (hits.length >= 60) break;
@@ -137,9 +143,14 @@ function choose(r: Hit) {
       >
         <Icon :name="r.line === null ? 'md' : 'search'" :size="15" class="text-muted mt-0.5" />
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-[13.5px]">{{ r.line === null ? basename(r.path) : r.path }}<span v-if="r.line !== null" class="text-muted"> · line {{ r.line + 1 }}</span></span>
+          <span class="block truncate text-[13.5px]"
+            >{{ r.line === null ? basename(r.path) : r.path }}<span v-if="r.line !== null" class="text-muted"> · line {{ r.line + 1 }}</span></span
+          >
           <span v-if="r.line === null" class="text-muted block truncate text-[12px]">{{ r.path }}</span>
-          <span v-else class="text-body block truncate text-[12.5px]">{{ r.before }}<mark>{{ r.match }}</mark>{{ r.after }}</span>
+          <span v-else class="text-body block truncate text-[12.5px]"
+            >{{ r.before }}<mark>{{ r.match }}</mark
+            >{{ r.after }}</span
+          >
         </span>
       </li>
     </ul>

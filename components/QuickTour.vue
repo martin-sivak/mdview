@@ -8,16 +8,52 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 const STEPS = [
-  { target: "", title: "Welcome to mdview", body: "A one-minute tour of the controls. Everything here runs in your browser: nothing you open is uploaded. Use the arrow keys or the buttons below." },
-  { target: "tree", title: "Your files", body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list at the top, close a file with ×. ⌘\\ hides the list." },
-  { target: "doc", title: "The document", body: "Links to other files open them here, footnotes and headings jump, images zoom on click, and task boxes can be ticked. A dashed box marks an image the document expects but you have not added: drop the image on it." },
-  { target: "outline", title: "On this page", body: "The headings of the document, with the section you are reading highlighted, plus reading time. Click to jump." },
-  { target: "open", title: "Open more", body: "Files, a zip, a whole folder, a link (a raw .md, a zip, or any GitHub file, folder or repository) or pasted text. Or drag files anywhere: drop on the left half to replace the workspace, on the right half to add to it." },
+  {
+    target: "",
+    title: "Welcome to mdview",
+    body: "A one-minute tour of the controls. Everything here runs in your browser: nothing you open is uploaded. Use the arrow keys or the buttons below.",
+  },
+  {
+    target: "tree",
+    title: "Your files",
+    body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list at the top, close a file with ×. ⌘\\ hides the list.",
+  },
+  {
+    target: "doc",
+    title: "The document",
+    body: "Links to other files open them here, footnotes and headings jump, images zoom on click, and task boxes can be ticked. A dashed box marks an image the document expects but you have not added: drop the image on it.",
+  },
+  {
+    target: "outline",
+    title: "On this page",
+    body: "The headings of the document, with the section you are reading highlighted, plus reading time. Click to jump.",
+  },
+  {
+    target: "open",
+    title: "Open more",
+    body: "Files, a zip, a whole folder, a link (a raw .md, a zip, or any GitHub file, folder or repository) or pasted text. Or drag files anywhere: drop on the left half to replace the workspace, on the right half to add to it.",
+  },
   { target: "search", title: "Search everything", body: "⌘K finds a file by name or any text across all documents, and takes you to the match." },
-  { target: "edit", title: "Edit", body: "⌘E opens the source next to the preview, which follows as you scroll. Paste or drop an image into the editor and it is saved into the workspace and linked for you. Edited files are marked until you download them." },
-  { target: "style", title: "Make it yours", body: "Pick a preset or restyle any element: fonts, sizes, colours, spacing, borders, heading numbers. Switch the Markdown flavour (GitHub, Obsidian, Pandoc, MkDocs, CommonMark) under Syntax. Export your style to reuse it." },
-  { target: "export", title: "Take it with you", body: "Print or save as PDF with your styles, a standalone HTML page with images and math embedded, the Markdown file, or the whole workspace as a zip." },
-  { target: "help", title: "That's it", body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your files are remembered on this device until you choose Close all." },
+  {
+    target: "edit",
+    title: "Edit",
+    body: "⌘E opens the source next to the preview, which follows as you scroll. Paste or drop an image into the editor and it is saved into the workspace and linked for you. Edited files are marked until you download them.",
+  },
+  {
+    target: "style",
+    title: "Make it yours",
+    body: "Pick a preset or restyle any element: fonts, sizes, colours, spacing, borders, heading numbers. Switch the Markdown flavour (GitHub, Obsidian, Pandoc, MkDocs, CommonMark) under Syntax. Export your style to reuse it.",
+  },
+  {
+    target: "export",
+    title: "Take it with you",
+    body: "Print or save as PDF with your styles, a standalone HTML page with images and math embedded, the Markdown file, or the whole workspace as a zip.",
+  },
+  {
+    target: "help",
+    title: "That's it",
+    body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your files are remembered on this device until you choose Close all.",
+  },
 ];
 
 const i = ref(0);

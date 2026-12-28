@@ -37,7 +37,14 @@ const emit = defineEmits<{ toggle: [path: string]; open: [path: string]; remove:
           <span class="min-w-0 flex-1 truncate text-left">{{ n.name }}</span>
           <span v-if="dirty.has(n.path)" class="dirty-dot" title="Edited, not downloaded yet"><span class="sr-only">(edited)</span></span>
         </button>
-        <button v-if="!n.folder" type="button" class="remove" :aria-label="`Remove ${n.name} from the workspace`" title="Remove from workspace" @click="emit('remove', n.path)">
+        <button
+          v-if="!n.folder"
+          type="button"
+          class="remove"
+          :aria-label="`Remove ${n.name} from the workspace`"
+          title="Remove from workspace"
+          @click="emit('remove', n.path)"
+        >
           <Icon name="x" :size="13" />
         </button>
       </div>

@@ -62,28 +62,47 @@ function submit() {
         <div>
           <h2 class="text-[17px] font-medium">{{ mode === "url" ? "Open from a link" : "Paste Markdown" }}</h2>
           <p class="text-muted mt-1 text-[13.5px] leading-snug">
-            <template v-if="mode === 'url'">A raw .md file, a .zip, a file on GitHub, or a whole GitHub repository or folder. Your browser fetches it directly.</template>
+            <template v-if="mode === 'url'"
+              >A raw .md file, a .zip, a file on GitHub, or a whole GitHub repository or folder. Your browser fetches it directly.</template
+            >
             <template v-else>The text opens as a new document in this workspace.</template>
           </p>
         </div>
         <button type="button" class="btn btn-icon" aria-label="Close" @click="emit('close')"><Icon name="x" /></button>
       </div>
       <template v-if="mode === 'url'">
-        <input ref="field" v-model="url" class="field h-10 text-[14px]" type="url" inputmode="url" placeholder="https://github.com/owner/repo" aria-label="Link" :disabled="busy" />
+        <input
+          ref="field"
+          v-model="url"
+          class="field h-10 text-[14px]"
+          type="url"
+          inputmode="url"
+          placeholder="https://github.com/owner/repo"
+          aria-label="Link"
+          :disabled="busy"
+        />
         <div class="text-muted mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
           <span>Try:</span>
           <button v-for="ex in EXAMPLES" :key="ex.value" type="button" class="ul" @click="url = ex.value">{{ ex.label }}</button>
         </div>
       </template>
       <template v-else>
-        <textarea ref="field" v-model="text" class="field mono h-56 resize-y py-2 text-[13px] leading-relaxed" placeholder="# Paste Markdown here" aria-label="Markdown text" />
+        <textarea
+          ref="field"
+          v-model="text"
+          class="field mono h-56 resize-y py-2 text-[13px] leading-relaxed"
+          placeholder="# Paste Markdown here"
+          aria-label="Markdown text"
+        />
         <input v-model="name" class="field mt-2" aria-label="File name" placeholder="File name" />
       </template>
       <p v-if="error" class="mt-3 text-[13px] text-[var(--c-caution,#cf222e)]" role="alert">{{ error }}</p>
       <p v-else-if="busy" class="text-muted mt-3 text-[13px]" role="status">{{ progress || "Fetching…" }}</p>
       <div class="mt-5 flex justify-end gap-2">
         <button type="button" class="btn" @click="emit('close')">Cancel</button>
-        <button type="submit" class="btn btn-solid" :disabled="busy || (mode === 'url' ? !url.trim() : !text.trim())">{{ mode === "url" ? "Open" : "Open document" }}</button>
+        <button type="submit" class="btn btn-solid" :disabled="busy || (mode === 'url' ? !url.trim() : !text.trim())">
+          {{ mode === "url" ? "Open" : "Open document" }}
+        </button>
       </div>
     </form>
   </dialog>

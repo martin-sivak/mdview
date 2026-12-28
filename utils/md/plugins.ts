@@ -103,7 +103,13 @@ function useCalloutTitles(md: MarkdownIt): void {
 }
 
 /** The rendered title that follows an opening token, if it has one */
-function titleAfter(tokens: Token[], idx: number, opts: unknown, env: unknown, self: { renderInline: (t: Token[], o: never, e: never) => string }): string | undefined {
+function titleAfter(
+  tokens: Token[],
+  idx: number,
+  opts: unknown,
+  env: unknown,
+  self: { renderInline: (t: Token[], o: never, e: never) => string },
+): string | undefined {
   const next = tokens[idx + 1];
   return next?.type === "callout_title" ? self.renderInline(next.children ?? [], opts as never, env as never) : undefined;
 }
@@ -1065,7 +1071,12 @@ export function strictLinkify(md: MarkdownIt, opts: { mark?: boolean } = {}): vo
       for (let k = 0; k < ch.length; k++) {
         const c = ch[k]!;
         const text = ch[k + 1]?.type === "text" ? ch[k + 1]!.content : "";
-        const drop = c.type === "link_open" && c.markup === "linkify" && ch[k + 2]?.type === "link_close" && !/^(?:[a-z][a-z0-9+.-]*:|www\.)/i.test(text) && !/^[^\s@]+@[^\s@]+$/.test(text);
+        const drop =
+          c.type === "link_open" &&
+          c.markup === "linkify" &&
+          ch[k + 2]?.type === "link_close" &&
+          !/^(?:[a-z][a-z0-9+.-]*:|www\.)/i.test(text) &&
+          !/^[^\s@]+@[^\s@]+$/.test(text);
         if (!drop) {
           out?.push(c);
           continue;
@@ -1284,7 +1295,11 @@ export const MAX_HTML_DEPTH = 128;
 
 // elements that never hold others, or that the parser closes by itself when
 // the next one starts, so writing them unclosed doesn't nest
-const NON_NESTING = new Set("area base br col embed hr img input link meta param source track wbr p li dt dd option optgroup tr td th thead tbody tfoot colgroup caption rb rt rp".split(" "));
+const NON_NESTING = new Set(
+  "area base br col embed hr img input link meta param source track wbr p li dt dd option optgroup tr td th thead tbody tfoot colgroup caption rb rt rp".split(
+    " ",
+  ),
+);
 const HTML_TAG = /<(\/?)([a-zA-Z][\w-]*)\b[^>]*?(\/?)>/g;
 
 /**
@@ -1308,8 +1323,7 @@ export function capHtmlDepth(md: MarkdownIt): void {
     };
     for (const tok of state.tokens) {
       if (tok.type === "html_block" && visit(tok)) tok.type = "html_block_text";
-      else if (tok.type === "inline" && tok.children)
-        for (const c of tok.children) if (c.type === "html_inline" && visit(c)) c.type = "text";
+      else if (tok.type === "inline" && tok.children) for (const c of tok.children) if (c.type === "html_inline" && visit(c)) c.type = "text";
     }
   });
   md.renderer.rules.html_block_text = (tokens: Token[], idx: number) => `<p>${escapeHtml(tokens[idx]!.content.trimEnd())}</p>\n`;

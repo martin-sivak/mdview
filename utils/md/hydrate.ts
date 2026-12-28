@@ -73,21 +73,53 @@ export async function hydrateMath(root: HTMLElement, shouldStop?: ShouldStop): P
   if (nodes.length === 0) return;
   const katex = await loadKatex();
   if (shouldStop?.()) return;
-  await inChunks(nodes, (el) => {
-    const tex = el.getAttribute("data-tex") ?? el.textContent ?? "";
-    el.setAttribute("data-tex", tex);
-    const displayMode = el.classList.contains("math-display");
-    try {
-      katex.render(tex, el, { ...KATEX_OPTIONS, displayMode });
-    } catch (e) {
-      el.classList.add("math-error");
-      el.title = (e as Error).message;
-    }
-    el.classList.add("katex-done");
-  }, shouldStop);
+  await inChunks(
+    nodes,
+    (el) => {
+      const tex = el.getAttribute("data-tex") ?? el.textContent ?? "";
+      el.setAttribute("data-tex", tex);
+      const displayMode = el.classList.contains("math-display");
+      try {
+        katex.render(tex, el, { ...KATEX_OPTIONS, displayMode });
+      } catch (e) {
+        el.classList.add("math-error");
+        el.title = (e as Error).message;
+      }
+      el.classList.add("katex-done");
+    },
+    shouldStop,
+  );
 }
 
-const LANG_ALIASES: Record<string, string> = { sh: "bash", shell: "bash", zsh: "bash", console: "bash", yml: "yaml", js: "javascript", ts: "typescript", py: "python", rb: "ruby", rs: "rust", kt: "kotlin", "c++": "cpp", "c#": "csharp", cs: "csharp", html: "xml", vue: "xml", svelte: "xml", jsonc: "json", json5: "json", md: "markdown", tex: "latex", ps1: "powershell", golang: "go", dockerfile: "dockerfile", toml: "ini", tsx: "typescript", jsx: "javascript" };
+const LANG_ALIASES: Record<string, string> = {
+  sh: "bash",
+  shell: "bash",
+  zsh: "bash",
+  console: "bash",
+  yml: "yaml",
+  js: "javascript",
+  ts: "typescript",
+  py: "python",
+  rb: "ruby",
+  rs: "rust",
+  kt: "kotlin",
+  "c++": "cpp",
+  "c#": "csharp",
+  cs: "csharp",
+  html: "xml",
+  vue: "xml",
+  svelte: "xml",
+  jsonc: "json",
+  json5: "json",
+  md: "markdown",
+  tex: "latex",
+  ps1: "powershell",
+  golang: "go",
+  dockerfile: "dockerfile",
+  toml: "ini",
+  tsx: "typescript",
+  jsx: "javascript",
+};
 
 export async function hydrateCode(root: HTMLElement, shouldStop?: ShouldStop): Promise<void> {
   const blocks = Array.from(root.querySelectorAll<HTMLElement>(".code-block:not(.hl-done)"));
@@ -169,7 +201,9 @@ const OFFSITE_URL = /url\(\s*['"]?\s*(?!#)[^)]*\)/gi;
  */
 /** CSS with escapes decoded (`u\\72l(` is `url(`), so checks see what the browser would */
 function decodeCss(css: string): string {
-  return css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n]?|([\s\S]))/gi, (_m, hex: string | undefined, ch: string | undefined) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff) || 0xfffd) : (ch ?? "")));
+  return css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n]?|([\s\S]))/gi, (_m, hex: string | undefined, ch: string | undefined) =>
+    hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff) || 0xfffd) : (ch ?? ""),
+  );
 }
 
 /** CSS that could load from elsewhere: url() other than url(#id), image-set, @import, expression */
@@ -210,8 +244,47 @@ const SVG_CONFIG = {
   USE_PROFILES: { svg: true, svgFilters: true, html: true },
   // htmlLabels put labels in foreignObject as plain HTML text
   ADD_TAGS: ["foreignobject"],
-  FORBID_TAGS: ["img", "iframe", "frame", "object", "embed", "video", "audio", "source", "track", "picture", "form", "input", "button", "textarea", "select", "link", "meta", "base", "script", "noscript", "template", "dialog", "feimage", "feImage"],
-  FORBID_ATTR: ["srcset", "poster", "data", "background", "ping", "srcdoc", "formaction", "action", "popover", "popovertarget", "command", "commandfor", "interestfor"],
+  FORBID_TAGS: [
+    "img",
+    "iframe",
+    "frame",
+    "object",
+    "embed",
+    "video",
+    "audio",
+    "source",
+    "track",
+    "picture",
+    "form",
+    "input",
+    "button",
+    "textarea",
+    "select",
+    "link",
+    "meta",
+    "base",
+    "script",
+    "noscript",
+    "template",
+    "dialog",
+    "feimage",
+    "feImage",
+  ],
+  FORBID_ATTR: [
+    "srcset",
+    "poster",
+    "data",
+    "background",
+    "ping",
+    "srcdoc",
+    "formaction",
+    "action",
+    "popover",
+    "popovertarget",
+    "command",
+    "commandfor",
+    "interestfor",
+  ],
 };
 
 /** What a diagram label (htmlLabels) may contain: text formatting only, nothing that loads or switches namespace */

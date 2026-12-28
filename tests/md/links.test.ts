@@ -4,7 +4,16 @@ import { renderMarkdown } from "../../utils/md/render";
 import { PROFILES } from "../../utils/md/parser";
 import { findByName, resolveLinks, type LinkContext } from "../../utils/md/links";
 
-const PATHS = ["README.md", "docs/guide.md", "docs/img/a b.png", "docs/Other Page.md", "notes/Other Page.md", "assets/pic.png", "files/data.csv", "sub/index.md"];
+const PATHS = [
+  "README.md",
+  "docs/guide.md",
+  "docs/img/a b.png",
+  "docs/Other Page.md",
+  "notes/Other Page.md",
+  "assets/pic.png",
+  "files/data.csv",
+  "sub/index.md",
+];
 
 function setup(src: string, path = "docs/guide.md", extra: Partial<LinkContext> = {}) {
   const root = document.createElement("div");
@@ -68,7 +77,11 @@ describe("links and images", () => {
     expect(findByName("a b.png", "README.md", PATHS, true)).toBe("docs/img/a b.png");
   });
   it("documents opened from a URL resolve the rest against that URL", () => {
-    const { root } = setup("![i](img/remote.png) [next](next.md)", "guide.md", { baseUrl: "https://raw.example.org/repo/main/docs/guide.md", paths: [], has: () => false });
+    const { root } = setup("![i](img/remote.png) [next](next.md)", "guide.md", {
+      baseUrl: "https://raw.example.org/repo/main/docs/guide.md",
+      paths: [],
+      has: () => false,
+    });
     expect(root.querySelector("img")!.getAttribute("src")).toBe("https://raw.example.org/repo/main/docs/img/remote.png");
     expect(root.querySelector("a")!.getAttribute("data-remote-md")).toBe("https://raw.example.org/repo/main/docs/next.md");
   });

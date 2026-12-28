@@ -59,7 +59,14 @@ export const PROPS: Record<Prop, PropDef> = {
     control: "select",
     options: ["300", "400", "500", "600", "700", "800"].map((v) => ({ value: v, label: v })),
   },
-  fontStyle: { label: "Style", control: "select", options: [{ value: "normal", label: "Normal" }, { value: "italic", label: "Italic" }] },
+  fontStyle: {
+    label: "Style",
+    control: "select",
+    options: [
+      { value: "normal", label: "Normal" },
+      { value: "italic", label: "Italic" },
+    ],
+  },
   color: { label: "Text colour", control: "color" },
   background: { label: "Background", control: "color" },
   lineHeight: { label: "Line height", control: "length", placeholder: "1.6" },
@@ -93,7 +100,14 @@ export const PROPS: Record<Prop, PropDef> = {
   borderRadius: { label: "Corner radius", control: "length", placeholder: "6px" },
   maxWidth: { label: "Text width", control: "length", placeholder: "46rem" },
   width: { label: "Width", control: "length", placeholder: "100%, auto" },
-  hyphens: { label: "Hyphenation", control: "select", options: [{ value: "manual", label: "Off" }, { value: "auto", label: "Auto" }] },
+  hyphens: {
+    label: "Hyphenation",
+    control: "select",
+    options: [
+      { value: "manual", label: "Off" },
+      { value: "auto", label: "Auto" },
+    ],
+  },
   textDecoration: {
     label: "Decoration",
     control: "select",
@@ -146,27 +160,146 @@ export const ELEMENTS: ElementDef[] = [
     sample: "Body text sets the tone: font, size, line height and the width of the column.",
   },
   ...[1, 2, 3, 4, 5, 6].map(heading),
-  { id: "p", label: "Paragraph", group: "Text", selector: "p", props: [...TEXT, "textAlign", ...SPACE], sample: "A paragraph of ordinary text, long enough to wrap onto a second line in the preview." },
-  { id: "a", label: "Link", group: "Text", selector: "a", props: ["color", "fontWeight", "textDecoration", "background"], sample: "Read the [documentation](#) first." },
+  {
+    id: "p",
+    label: "Paragraph",
+    group: "Text",
+    selector: "p",
+    props: [...TEXT, "textAlign", ...SPACE],
+    sample: "A paragraph of ordinary text, long enough to wrap onto a second line in the preview.",
+  },
+  {
+    id: "a",
+    label: "Link",
+    group: "Text",
+    selector: "a",
+    props: ["color", "fontWeight", "textDecoration", "background"],
+    sample: "Read the [documentation](#) first.",
+  },
   { id: "strong", label: "Bold", group: "Text", selector: "strong", props: ["color", "fontWeight", "background"], sample: "Some **bold** words." },
   { id: "em", label: "Italic", group: "Text", selector: "em", props: ["color", "fontStyle", "fontFamily", "background"], sample: "Some *emphasised* words." },
-  { id: "mark", label: "Highlight", group: "Text", selector: "mark", props: ["color", "background", "padding", "borderRadius"], sample: "A ==highlighted== phrase." },
-  { id: "kbd", label: "Keyboard key", group: "Text", selector: "kbd", props: ["fontFamily", "fontSize", "color", ...BOX], sample: "Press <kbd>Ctrl</kbd> + <kbd>K</kbd>." },
-  { id: "blockquote", label: "Quote", group: "Blocks", selector: "blockquote", props: [...TEXT, ...BOX, "borderLeft", ...SPACE], sample: "> A quotation, set apart from the text around it." },
-  { id: "callout", label: "Callout", group: "Blocks", selector: ".callout", props: ["fontSize", "color", ...BOX, "borderLeft", ...SPACE], sample: "> [!TIP]\n> Callouts, alerts and admonitions share this style; each type keeps its colour." },
-  { id: "list", label: "List", group: "Blocks", selector: "ul, ol", props: ["fontSize", "color", "lineHeight", ...SPACE, "padding"], sample: "- First item\n- Second item\n  1. Nested\n  2. Numbered" },
+  {
+    id: "mark",
+    label: "Highlight",
+    group: "Text",
+    selector: "mark",
+    props: ["color", "background", "padding", "borderRadius"],
+    sample: "A ==highlighted== phrase.",
+  },
+  {
+    id: "kbd",
+    label: "Keyboard key",
+    group: "Text",
+    selector: "kbd",
+    props: ["fontFamily", "fontSize", "color", ...BOX],
+    sample: "Press <kbd>Ctrl</kbd> + <kbd>K</kbd>.",
+  },
+  {
+    id: "blockquote",
+    label: "Quote",
+    group: "Blocks",
+    selector: "blockquote",
+    props: [...TEXT, ...BOX, "borderLeft", ...SPACE],
+    sample: "> A quotation, set apart from the text around it.",
+  },
+  {
+    id: "callout",
+    label: "Callout",
+    group: "Blocks",
+    selector: ".callout",
+    props: ["fontSize", "color", ...BOX, "borderLeft", ...SPACE],
+    sample: "> [!TIP]\n> Callouts, alerts and admonitions share this style; each type keeps its colour.",
+  },
+  {
+    id: "list",
+    label: "List",
+    group: "Blocks",
+    selector: "ul, ol",
+    props: ["fontSize", "color", "lineHeight", ...SPACE, "padding"],
+    sample: "- First item\n- Second item\n  1. Nested\n  2. Numbered",
+  },
   { id: "li", label: "List item", group: "Blocks", selector: "li", props: ["color", "marginTop", "marginBottom"], sample: "- One\n- Two" },
   { id: "hr", label: "Divider", group: "Blocks", selector: "hr", props: ["border", "marginTop", "marginBottom", "width"], sample: "Above\n\n---\n\nBelow" },
-  { id: "code", label: "Inline code", group: "Code", selector: ":not(pre) > code", props: ["fontFamily", "fontSize", "color", ...BOX], sample: "Call `render()` once." },
-  { id: "pre", label: "Code block", group: "Code", selector: ".code-block pre", props: ["fontFamily", "fontSize", "lineHeight", "color", ...BOX, ...SPACE], sample: "```js\nconst answer = 42;\nconsole.log(answer);\n```" },
-  { id: "table", label: "Table", group: "Tables", selector: "table", props: ["fontSize", "fontFamily", "color", "background", "border", "width", ...SPACE], sample: "| Name | Value |\n|------|------:|\n| a | 1 |\n| b | 2 |" },
-  { id: "th", label: "Table header", group: "Tables", selector: "th", props: [...TEXT, "background", "padding", "border", "textAlign"], sample: "| Header | Header |\n|---|---|\n| cell | cell |" },
-  { id: "td", label: "Table cell", group: "Tables", selector: "td", props: ["color", "background", "padding", "border", "textAlign", "fontSize"], sample: "| A | B |\n|---|---|\n| cell | cell |" },
-  { id: "img", label: "Image", group: "Media", selector: "img", props: ["border", "borderRadius", "maxWidth", "background", "padding"], sample: "![A sample image](sample:image)" },
-  { id: "math", label: "Display math", group: "Media", selector: ".math-display", props: ["fontSize", "color", "background", "padding", ...SPACE, "textAlign"], sample: "$$\nE = mc^2\n$$" },
-  { id: "footnotes", label: "Footnotes", group: "Extras", selector: ".footnotes", props: ["fontSize", "color", "fontFamily", "borderBottom", "marginTop"], sample: "A claim.[^1]\n\n[^1]: The source." },
-  { id: "frontmatter", label: "Front matter", group: "Extras", selector: ".front-matter", props: ["fontSize", "color", "fontFamily", ...BOX, ...SPACE], sample: "" },
-  { id: "tag", label: "Tag", group: "Extras", selector: ".tag", props: ["color", "background", "fontSize", "borderRadius", "padding"], sample: "Filed under #research" },
+  {
+    id: "code",
+    label: "Inline code",
+    group: "Code",
+    selector: ":not(pre) > code",
+    props: ["fontFamily", "fontSize", "color", ...BOX],
+    sample: "Call `render()` once.",
+  },
+  {
+    id: "pre",
+    label: "Code block",
+    group: "Code",
+    selector: ".code-block pre",
+    props: ["fontFamily", "fontSize", "lineHeight", "color", ...BOX, ...SPACE],
+    sample: "```js\nconst answer = 42;\nconsole.log(answer);\n```",
+  },
+  {
+    id: "table",
+    label: "Table",
+    group: "Tables",
+    selector: "table",
+    props: ["fontSize", "fontFamily", "color", "background", "border", "width", ...SPACE],
+    sample: "| Name | Value |\n|------|------:|\n| a | 1 |\n| b | 2 |",
+  },
+  {
+    id: "th",
+    label: "Table header",
+    group: "Tables",
+    selector: "th",
+    props: [...TEXT, "background", "padding", "border", "textAlign"],
+    sample: "| Header | Header |\n|---|---|\n| cell | cell |",
+  },
+  {
+    id: "td",
+    label: "Table cell",
+    group: "Tables",
+    selector: "td",
+    props: ["color", "background", "padding", "border", "textAlign", "fontSize"],
+    sample: "| A | B |\n|---|---|\n| cell | cell |",
+  },
+  {
+    id: "img",
+    label: "Image",
+    group: "Media",
+    selector: "img",
+    props: ["border", "borderRadius", "maxWidth", "background", "padding"],
+    sample: "![A sample image](sample:image)",
+  },
+  {
+    id: "math",
+    label: "Display math",
+    group: "Media",
+    selector: ".math-display",
+    props: ["fontSize", "color", "background", "padding", ...SPACE, "textAlign"],
+    sample: "$$\nE = mc^2\n$$",
+  },
+  {
+    id: "footnotes",
+    label: "Footnotes",
+    group: "Extras",
+    selector: ".footnotes",
+    props: ["fontSize", "color", "fontFamily", "borderBottom", "marginTop"],
+    sample: "A claim.[^1]\n\n[^1]: The source.",
+  },
+  {
+    id: "frontmatter",
+    label: "Front matter",
+    group: "Extras",
+    selector: ".front-matter",
+    props: ["fontSize", "color", "fontFamily", ...BOX, ...SPACE],
+    sample: "",
+  },
+  {
+    id: "tag",
+    label: "Tag",
+    group: "Extras",
+    selector: ".tag",
+    props: ["color", "background", "fontSize", "borderRadius", "padding"],
+    sample: "Filed under #research",
+  },
 ];
 
 export type StyleMap = Record<string, Partial<Record<Prop, string>>>;
@@ -201,7 +334,15 @@ export const PRESETS: Preset[] = [
     id: "academic",
     label: "Academic",
     styles: {
-      document: { fontFamily: "var(--font-serif)", fontSize: "19px", lineHeight: "1.55", maxWidth: "40rem", textAlign: "justify", hyphens: "auto", headingNumbers: "h2" },
+      document: {
+        fontFamily: "var(--font-serif)",
+        fontSize: "19px",
+        lineHeight: "1.55",
+        maxWidth: "40rem",
+        textAlign: "justify",
+        hyphens: "auto",
+        headingNumbers: "h2",
+      },
       h1: { fontFamily: "var(--font-serif)", fontWeight: "600", textAlign: "center", fontSize: "1.9em" },
       h2: { fontFamily: "var(--font-serif)", fontWeight: "600", fontSize: "1.35em" },
       h3: { fontFamily: "var(--font-serif)", fontWeight: "600", fontStyle: "italic", fontSize: "1.1em" },
@@ -327,7 +468,12 @@ export function compileStyles(styles: StyleMap, scope = ".md-doc"): string {
       decls.push(`${PROPS[prop].css ?? kebab(prop)}: ${v}`);
     }
     if (decls.length) {
-      const sel = el.selector ? el.selector.split(",").map((x) => `${scope} ${x.trim()}`).join(", ") : scope;
+      const sel = el.selector
+        ? el.selector
+            .split(",")
+            .map((x) => `${scope} ${x.trim()}`)
+            .join(", ")
+        : scope;
       rules.push(`${sel} { ${decls.join("; ")}; }`);
     }
   }

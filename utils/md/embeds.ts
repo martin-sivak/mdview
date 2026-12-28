@@ -40,7 +40,9 @@ export function findHashTarget(root: ParentNode, hash: string): HTMLElement | nu
     byId(root, `^${hash}`) ??
     byId(root, slugify(hash)) ??
     root.querySelector<HTMLElement>(`[name=${attrValue(hash)}]`) ??
-    Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")).find((h) => h.textContent?.replace(/^#/, "").trim().toLowerCase() === hash.toLowerCase()) ??
+    Array.from(root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")).find(
+      (h) => h.textContent?.replace(/^#/, "").trim().toLowerCase() === hash.toLowerCase(),
+    ) ??
     null
   );
 }
@@ -75,7 +77,9 @@ function section(content: HTMLElement, rendered: ReturnType<typeof renderMarkdow
     const wrap = list.cloneNode(false) as HTMLElement;
     wrap.removeAttribute("id");
     if (list.tagName === "OL") {
-      const index = Array.from(list.children).filter((c) => c.tagName === "LI").indexOf(block);
+      const index = Array.from(list.children)
+        .filter((c) => c.tagName === "LI")
+        .indexOf(block);
       wrap.setAttribute("start", String(((list as HTMLOListElement).start || 1) + index));
     }
     wrap.appendChild(block);
@@ -314,7 +318,8 @@ const taskKeyOf = (box: Element) => box.getAttribute("data-task-key") ?? "";
 
 export function focusKeyOf(active: Element | null, root: HTMLElement): FocusKey | null {
   if (!active || active === root || !root.contains(active)) return null;
-  if (active instanceof HTMLInputElement && active.hasAttribute("data-task-line")) return { task: Number(active.getAttribute("data-task-line")), key: taskKeyOf(active) };
+  if (active instanceof HTMLInputElement && active.hasAttribute("data-task-line"))
+    return { task: Number(active.getAttribute("data-task-line")), key: taskKeyOf(active) };
   const slot = active.closest("[data-missing]");
   if (slot) return { image: slot.getAttribute("data-missing")! };
   const path = active.getAttribute("data-path");

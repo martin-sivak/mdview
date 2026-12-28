@@ -35,8 +35,7 @@ function crc32(b: Uint8Array): number {
 }
 
 // IBM code page 437, bytes 0x80-0xFF: the default for zip names without the UTF-8 flag
-const CP437 =
-  "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+const CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
 
 /**
  * Decode an entry name. With the UTF-8 flag: UTF-8. Without it, many tools
@@ -103,7 +102,7 @@ export function readEntries(b: Uint8Array): ZipEntry[] {
     let size = dv.getUint32(at + 24, true);
     let localOffset = dv.getUint32(at + 42, true);
     let name = decodeName(raw, !!(flags & 0x800));
-    for (let x = at + 46 + nameLen, end = Math.min(x + extraLen, b.length); x + 4 <= end; ) {
+    for (let x = at + 46 + nameLen, end = Math.min(x + extraLen, b.length); x + 4 <= end;) {
       const id = dv.getUint16(x, true);
       const len = dv.getUint16(x + 2, true);
       const d = x + 4;
@@ -111,8 +110,8 @@ export function readEntries(b: Uint8Array): ZipEntry[] {
       if (id === 0x0001) {
         // ZIP64 sizes and offset, present only for the fields that overflowed
         let p = d;
-        if (size === 0xffffffff && p + 8 <= d + len) (size = u64(dv, p)), (p += 8);
-        if (compSize === 0xffffffff && p + 8 <= d + len) (compSize = u64(dv, p)), (p += 8);
+        if (size === 0xffffffff && p + 8 <= d + len) ((size = u64(dv, p)), (p += 8));
+        if (compSize === 0xffffffff && p + 8 <= d + len) ((compSize = u64(dv, p)), (p += 8));
         if (localOffset === 0xffffffff && p + 8 <= d + len) localOffset = u64(dv, p);
       } else if (id === 0x7075 && len > 5 && b[d] === 1 && dv.getUint32(d + 1, true) === crc32(raw)) {
         // Info-ZIP Unicode Path: the UTF-8 name, valid while it matches the plain one

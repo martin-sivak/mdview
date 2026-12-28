@@ -64,7 +64,11 @@ async function process(run: number) {
   const r = rendered.value;
   // built detached and moved in only once every image and link is resolved,
   // so the browser never requests a remote or missing image on the way
-  const { root: built, report, enhance } = buildDocument({
+  const {
+    root: built,
+    report,
+    enhance,
+  } = buildDocument({
     html: r.html,
     features: props.features,
     noteText: props.noteText,

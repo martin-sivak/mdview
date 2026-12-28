@@ -5,7 +5,10 @@ const FEATURES = [
   ["Folders and zips", "Drop a whole project. Relative links between documents and images just work, and missing images get a slot to drop them into."],
   ["Math and diagrams", "KaTeX for $inline$ and display math, Mermaid for flowcharts, sequences and more, and highlighted code in the common languages."],
   ["Your typography", "Style every element, from headings to table cells, or start from a preset. Export your style and reuse it."],
-  ["Edit, then take it with you", "Fix a typo side by side with the preview, then download the file, the whole folder as a zip, a standalone HTML page or a PDF."],
+  [
+    "Edit, then take it with you",
+    "Fix a typo side by side with the preview, then download the file, the whole folder as a zip, a standalone HTML page or a PDF.",
+  ],
   ["Private by design", "Nothing is uploaded. Files are read by your browser and stay on this device, remembered until you choose to forget them."],
 ];
 </script>
@@ -15,7 +18,9 @@ const FEATURES = [
     <div class="drop-hero">
       <div class="mx-auto max-w-[620px] text-center">
         <p class="mono text-muted text-[13px]">mdview</p>
-        <h1 class="mt-3 text-[clamp(30px,5vw,46px)] leading-[1.08] font-medium tracking-[-0.02em] text-balance">A Markdown viewer that reads everything and uploads nothing.</h1>
+        <h1 class="mt-3 text-[clamp(30px,5vw,46px)] leading-[1.08] font-medium tracking-[-0.02em] text-balance">
+          A Markdown viewer that reads everything and uploads nothing.
+        </h1>
         <p class="text-body mx-auto mt-4 max-w-[520px] text-[16.5px] leading-relaxed text-pretty">
           Drop Markdown files, a folder or a zip anywhere on this page. Images, links between files, math and diagrams render as they should.
         </p>

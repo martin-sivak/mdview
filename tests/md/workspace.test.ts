@@ -65,7 +65,11 @@ describe("zips", () => {
   });
   it("places a zip under a prefix (used when adding to an open workspace)", () => {
     const zip = zipSync({ "proj/README.md": strToU8("# r"), "proj/a/b.md": strToU8("b") });
-    expect(readZipSync(zip, "nested/").files.map((f) => f.path).sort()).toEqual(["nested/README.md", "nested/a/b.md"]);
+    expect(
+      readZipSync(zip, "nested/")
+        .files.map((f) => f.path)
+        .sort(),
+    ).toEqual(["nested/README.md", "nested/a/b.md"]);
   });
 });
 
@@ -114,7 +118,9 @@ describe("sanitizeSvg", () => {
     const tricky = sanitizeSvg('<!DOCTYPE svg [ <!ENTITY x "a]b"> ]><svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
     expect(tricky.startsWith("<svg")).toBe(true);
     expect(parsesAsSvg(tricky)).toBe(true);
-    const legacy = sanitizeSvg(']&gt;\n<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"></rect></svg>');
+    const legacy = sanitizeSvg(
+      ']&gt;\n<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"></rect></svg>',
+    );
     expect(legacy.startsWith("<svg")).toBe(true);
     expect(parsesAsSvg(legacy)).toBe(true);
     expect(sanitizeSvg("no svg here")).toBe("");
@@ -125,7 +131,9 @@ describe("sanitizeSvg", () => {
     expect(out).not.toContain("onload");
   });
   it("keeps camelCase SVG names and writes XML-safe output", () => {
-    const out = sanitizeSvg('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><linearGradient id="g" gradientUnits="userSpaceOnUse"/><rect fill="url(#g)" width="10" height="10"/><text>a\u00a0b</text></svg>');
+    const out = sanitizeSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><linearGradient id="g" gradientUnits="userSpaceOnUse"/><rect fill="url(#g)" width="10" height="10"/><text>a\u00a0b</text></svg>',
+    );
     expect(out).toContain('viewBox="0 0 10 10"');
     expect(out).toContain("<linearGradient");
     expect(out).toContain('fill="url(#g)"');
@@ -155,7 +163,7 @@ describe("sanitizeSvg", () => {
     expect(out).not.toMatch(/@import|<image|feImage|data:/i);
     expect(out).toContain(".ok{fill:red}");
     expect(out).toContain('fill="url(#g)"');
-    expect(out).toContain('mask="url( \'#m\')"');
+    expect(out).toContain("mask=\"url( '#m')\"");
     expect(out).toContain('<use href="#r"');
     expect((out.match(/<use/g) ?? []).length).toBe(1);
   });

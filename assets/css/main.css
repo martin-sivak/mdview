@@ -5,4 +5,7 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-html, body { height: 100%; }
+html,
+body {
+  height: 100%;
+}

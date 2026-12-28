@@ -18,7 +18,16 @@ const TABS = ["style", "syntax", "view"] as const;
 const uid = useId();
 function onTabKey(e: KeyboardEvent) {
   const i = TABS.indexOf(props.tab);
-  const next = e.key === "ArrowRight" ? (i + 1) % TABS.length : e.key === "ArrowLeft" ? (i + TABS.length - 1) % TABS.length : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+  const next =
+    e.key === "ArrowRight"
+      ? (i + 1) % TABS.length
+      : e.key === "ArrowLeft"
+        ? (i + TABS.length - 1) % TABS.length
+        : e.key === "Home"
+          ? 0
+          : e.key === "End"
+            ? TABS.length - 1
+            : -1;
   if (next < 0) return;
   e.preventDefault();
   emit("tab", TABS[next]!);
@@ -48,7 +57,13 @@ watch(selected, () => (invalid.value = {}));
 function setValue(prop: Prop, v: string) {
   const id = selected.value;
   if (v && safeValue(v) === null) {
-    invalid.value = { ...invalid.value, [prop]: v.length > 200 ? "Too long (200 characters at most)" : "Not allowed here: use plain CSS values such as 1.2em, #333 or var(--x), without ; { } \\ url() or links" };
+    invalid.value = {
+      ...invalid.value,
+      [prop]:
+        v.length > 200
+          ? "Too long (200 characters at most)"
+          : "Not allowed here: use plain CSS values such as 1.2em, #333 or var(--x), without ; { } \\ url() or links",
+    };
     return;
   }
   if (invalid.value[prop]) {
@@ -76,7 +91,13 @@ const hex = (v: string) => (/^#[0-9a-f]{6}$/i.test(v) ? v : /^#[0-9a-f]{3}$/i.te
 
 const sampleHtml = computed(() => {
   const src = element.value.sample || "Front matter is shown above the document as a table.";
-  return renderMarkdown(src.replace("(sample:image)", "(data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120'%3E%3Crect width='320' height='120' fill='%230a6e55' opacity='.15'/%3E%3Ccircle cx='60' cy='60' r='30' fill='%230a6e55' opacity='.5'/%3E%3C/svg%3E)"), features.value).html;
+  return renderMarkdown(
+    src.replace(
+      "(sample:image)",
+      "(data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120'%3E%3Crect width='320' height='120' fill='%230a6e55' opacity='.15'/%3E%3Ccircle cx='60' cy='60' r='30' fill='%230a6e55' opacity='.5'/%3E%3C/svg%3E)",
+    ),
+    features.value,
+  ).html;
 });
 
 function exportStyles() {
@@ -147,11 +168,25 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     </div>
 
     <!-- STYLE -->
-    <div v-if="props.tab === 'style'" class="scroll-thin min-h-0 flex-1 overflow-y-auto" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-style`">
+    <div
+      v-if="props.tab === 'style'"
+      class="scroll-thin min-h-0 flex-1 overflow-y-auto"
+      :id="`${uid}-panel`"
+      role="tabpanel"
+      :aria-labelledby="`${uid}-tab-style`"
+    >
       <section class="px-4 pt-4">
         <h3 class="pane-title mb-2">Preset</h3>
         <div class="grid grid-cols-3 gap-1.5">
-          <button v-for="p in PRESETS" :key="p.id" type="button" class="preset" :class="{ on: settings.preset === p.id }" :aria-pressed="settings.preset === p.id" @click="settings.preset = p.id">
+          <button
+            v-for="p in PRESETS"
+            :key="p.id"
+            type="button"
+            class="preset"
+            :class="{ on: settings.preset === p.id }"
+            :aria-pressed="settings.preset === p.id"
+            @click="settings.preset = p.id"
+          >
             {{ p.label }}
           </button>
         </div>
@@ -176,7 +211,9 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
                 :id="`p-${p}`"
                 class="field"
                 :value="fontIsCustom(value(p)) ? '__custom' : value(p)"
-                @change="setValue(p, ($event.target as HTMLSelectElement).value === '__custom' ? 'Inter, sans-serif' : ($event.target as HTMLSelectElement).value)"
+                @change="
+                  setValue(p, ($event.target as HTMLSelectElement).value === '__custom' ? 'Inter, sans-serif' : ($event.target as HTMLSelectElement).value)
+                "
               >
                 <option value="">{{ presetValue(p) ? "Preset" : "Default" }}</option>
                 <option v-for="f in FONTS" :key="f.value" :value="f.value">{{ f.label }}</option>
@@ -185,7 +222,9 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
             </template>
             <template v-else-if="PROPS[p].control === 'select'">
               <select :id="`p-${p}`" class="field" :value="value(p)" @change="setValue(p, ($event.target as HTMLSelectElement).value)">
-                <option value="">{{ presetValue(p) ? `Preset (${PROPS[p].options!.find((o) => o.value === presetValue(p))?.label ?? presetValue(p)})` : "Default" }}</option>
+                <option value="">
+                  {{ presetValue(p) ? `Preset (${PROPS[p].options!.find((o) => o.value === presetValue(p))?.label ?? presetValue(p)})` : "Default" }}
+                </option>
                 <option v-for="o in PROPS[p].options" :key="o.value" :value="o.value">{{ o.label }}</option>
               </select>
             </template>
@@ -197,12 +236,30 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
                 :aria-label="`${PROPS[p].label} picker`"
                 @input="setValue(p, ($event.target as HTMLInputElement).value)"
               />
-              <input :id="`p-${p}`" class="field" :aria-invalid="!!invalid[p]" :aria-describedby="invalid[p] ? `p-${p}-err` : undefined" :value="value(p)" :placeholder="presetValue(p) || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
+              <input
+                :id="`p-${p}`"
+                class="field"
+                :aria-invalid="!!invalid[p]"
+                :aria-describedby="invalid[p] ? `p-${p}-err` : undefined"
+                :value="value(p)"
+                :placeholder="presetValue(p) || 'Default'"
+                @change="setValue(p, ($event.target as HTMLInputElement).value.trim())"
+              />
             </template>
             <template v-else>
-              <input :id="`p-${p}`" class="field" :aria-invalid="!!invalid[p]" :aria-describedby="invalid[p] ? `p-${p}-err` : undefined" :value="value(p)" :placeholder="presetValue(p) || PROPS[p].placeholder || 'Default'" @change="setValue(p, ($event.target as HTMLInputElement).value.trim())" />
+              <input
+                :id="`p-${p}`"
+                class="field"
+                :aria-invalid="!!invalid[p]"
+                :aria-describedby="invalid[p] ? `p-${p}-err` : undefined"
+                :value="value(p)"
+                :placeholder="presetValue(p) || PROPS[p].placeholder || 'Default'"
+                @change="setValue(p, ($event.target as HTMLInputElement).value.trim())"
+              />
             </template>
-            <button v-if="value(p)" type="button" class="btn btn-icon h-7 w-7" :aria-label="`Reset ${PROPS[p].label}`" title="Reset" @click="setValue(p, '')"><Icon name="reset" :size="14" /></button>
+            <button v-if="value(p)" type="button" class="btn btn-icon h-7 w-7" :aria-label="`Reset ${PROPS[p].label}`" title="Reset" @click="setValue(p, '')">
+              <Icon name="reset" :size="14" />
+            </button>
           </div>
           <input
             v-if="PROPS[p].control === 'font' && fontIsCustom(value(p))"
@@ -214,7 +271,9 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
           />
           <p v-if="invalid[p]" :id="`p-${p}-err`" class="col-start-2 text-[12px] leading-snug text-[var(--c-caution,#cf222e)]" role="alert">{{ invalid[p] }}</p>
         </div>
-        <button v-if="overridden(selected)" type="button" class="ul text-muted text-[12.5px]" @click="resetElement">Reset {{ element.label.toLowerCase() }}</button>
+        <button v-if="overridden(selected)" type="button" class="ul text-muted text-[12.5px]" @click="resetElement">
+          Reset {{ element.label.toLowerCase() }}
+        </button>
       </section>
 
       <section class="border-line flex flex-wrap gap-1.5 border-t px-4 py-3">
@@ -225,7 +284,13 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     </div>
 
     <!-- SYNTAX -->
-    <div v-else-if="props.tab === 'syntax'" class="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-4" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-syntax`">
+    <div
+      v-else-if="props.tab === 'syntax'"
+      class="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-4"
+      :id="`${uid}-panel`"
+      role="tabpanel"
+      :aria-labelledby="`${uid}-tab-syntax`"
+    >
       <h3 class="pane-title mb-2">Flavour</h3>
       <div class="space-y-1">
         <label v-for="id in profileIds" :key="id" class="flavour" :class="{ on: settings.profile === id }">
@@ -238,7 +303,9 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
       </div>
       <div class="mt-5 mb-2 flex items-baseline justify-between">
         <h3 class="pane-title">Syntax</h3>
-        <button v-if="changedFeatures" type="button" class="ul text-muted text-[12px]" @click="settings.featureOverrides = {}">Back to {{ PROFILES[settings.profile].label }}</button>
+        <button v-if="changedFeatures" type="button" class="ul text-muted text-[12px]" @click="settings.featureOverrides = {}">
+          Back to {{ PROFILES[settings.profile].label }}
+        </button>
       </div>
       <div class="space-y-0.5">
         <label v-for="f in featureIds" :key="f" class="feature">
@@ -253,11 +320,25 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     </div>
 
     <!-- VIEW -->
-    <div v-else class="scroll-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-[13.5px]" :id="`${uid}-panel`" role="tabpanel" :aria-labelledby="`${uid}-tab-view`">
+    <div
+      v-else
+      class="scroll-thin min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 text-[13.5px]"
+      :id="`${uid}-panel`"
+      role="tabpanel"
+      :aria-labelledby="`${uid}-tab-view`"
+    >
       <section>
         <h3 class="pane-title mb-2">Theme</h3>
         <div class="flex gap-1.5">
-          <button v-for="m in ['system', 'light', 'dark']" :key="m" type="button" class="preset flex-1" :class="{ on: colorMode.preference === m }" :aria-pressed="colorMode.preference === m" @click="colorMode.preference = m">
+          <button
+            v-for="m in ['system', 'light', 'dark']"
+            :key="m"
+            type="button"
+            class="preset flex-1"
+            :class="{ on: colorMode.preference === m }"
+            :aria-pressed="colorMode.preference === m"
+            @click="colorMode.preference = m"
+          >
             {{ m[0]!.toUpperCase() + m.slice(1) }}
           </button>
         </div>
@@ -272,7 +353,11 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
         <h3 class="pane-title mb-2">Privacy</h3>
         <label class="feature items-start">
           <input v-model="settings.remoteImages" type="checkbox" class="check mt-0.5" />
-          <span>Load images from other websites<span class="text-muted block text-[12px]">Off (the default): they show as placeholders until clicked, so opening a document does not tell other sites you read it.</span></span>
+          <span
+            >Load images from other websites<span class="text-muted block text-[12px]"
+              >Off (the default): they show as placeholders until clicked, so opening a document does not tell other sites you read it.</span
+            ></span
+          >
         </label>
       </section>
     </div>

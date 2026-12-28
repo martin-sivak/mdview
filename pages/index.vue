@@ -35,7 +35,12 @@ const renderTick = ref(0);
 const pendingHash = ref<string | null>(null);
 const touring = ref(false);
 
-const docView = ref<{ root: HTMLElement | null; scrollToHash: (h: string) => void; scrollToLine: (l: number) => void; whenSettled: () => Promise<void> } | null>(null);
+const docView = ref<{
+  root: HTMLElement | null;
+  scrollToHash: (h: string) => void;
+  scrollToLine: (l: number) => void;
+  whenSettled: () => Promise<void>;
+} | null>(null);
 const scroller = ref<HTMLElement | null>(null);
 const editButton = ref<HTMLElement | null>(null);
 const treeButton = ref<HTMLElement | null>(null);
@@ -83,7 +88,9 @@ function describeKinds(kinds: string[]): string {
   const md = kinds.filter((k) => k === "md").length;
   const img = kinds.filter((k) => k === "image").length;
   const other = kinds.length - md - img;
-  const parts = [md && plural(md, "document"), img && plural(img, "image"), other && plural(other, other === kinds.length ? "file" : "other file")].filter(Boolean) as string[];
+  const parts = [md && plural(md, "document"), img && plural(img, "image"), other && plural(other, other === kinds.length ? "file" : "other file")].filter(
+    Boolean,
+  ) as string[];
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? "nothing");
 }
 
@@ -116,7 +123,14 @@ async function ingest(list: File[], replace: boolean) {
         toast(`Added ${describeKinds(files.map((f) => f.kind))}${renames ? `; ${renames} renamed rather than replace open ones` : ""}`, renames ? 6000 : 3200);
       }
     }
-    if (skippedCount) toast(`Skipped ${skippedCount}: ${skipped.slice(0, 3).map((n) => displayText(n, 60)).join(", ")}${skipped.length > 3 ? "…" : ""}`, 6000);
+    if (skippedCount)
+      toast(
+        `Skipped ${skippedCount}: ${skipped
+          .slice(0, 3)
+          .map((n) => displayText(n, 60))
+          .join(", ")}${skipped.length > 3 ? "…" : ""}`,
+        6000,
+      );
   } catch (e) {
     // messages can quote a file name from the dropped files
     toast(displayText((e as Error).message || "Could not open that", 160));
@@ -260,7 +274,14 @@ async function openUrl(url: string, from: "dialog" | "external" = "external") {
     editing.value = false;
     openMode.value = null;
     revealDocument();
-    if (r.skipped.length) toast(`Skipped ${r.skipped.length}: ${r.skipped.slice(0, 3).map((n) => displayText(n, 70)).join(", ")}${r.skipped.length > 3 ? "…" : ""}`, 6000);
+    if (r.skipped.length)
+      toast(
+        `Skipped ${r.skipped.length}: ${r.skipped
+          .slice(0, 3)
+          .map((n) => displayText(n, 70))
+          .join(", ")}${r.skipped.length > 3 ? "…" : ""}`,
+        6000,
+      );
     remote.value.busy = false;
   } catch (e) {
     if (stale()) return;
@@ -462,7 +483,8 @@ function toggleTask(line: number, checked: boolean, key: string) {
 async function onEditorImage(f: File, insert: (md: string) => void) {
   const dir = dirname(ws.current.value ?? "");
   const ext = (f.type.split("/")[1] ?? "png").replace("jpeg", "jpg").replace("svg+xml", "svg");
-  const base = f.name && f.name !== "image.png" ? f.name.replace(/[^\w.\- ]+/g, "_") : `pasted-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.${ext}`;
+  const base =
+    f.name && f.name !== "image.png" ? f.name.replace(/[^\w.\- ]+/g, "_") : `pasted-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.${ext}`;
   let path = join(dir, "images", base);
   for (let i = 2; ws.has(path); i++) path = join(dir, "images", base.replace(/(\.\w+)$/, `-${i}$1`));
   await ws.addImage(path, f);
@@ -529,7 +551,13 @@ async function exportHtml() {
   const article = docView.value?.root?.parentElement;
   if (!article) return;
   const { buildStandaloneHtml } = await import("~/utils/md/exportHtml");
-  const html = await buildStandaloneHtml(article, { title: docTitle.value || "Document", userCss: css.value, dark: false, path: ws.current.value ?? undefined, remoteImages: settings.remoteImages });
+  const html = await buildStandaloneHtml(article, {
+    title: docTitle.value || "Document",
+    userCss: css.value,
+    dark: false,
+    path: ws.current.value ?? undefined,
+    remoteImages: settings.remoteImages,
+  });
   ws.download(`${stem(ws.current.value ?? "document")}.html`, new Blob([html], { type: "text/html;charset=utf-8" }));
 }
 async function printDoc() {
@@ -793,7 +821,14 @@ function onSearchPick(path: string, line: number | null, query: string) {
 
 <template>
   <div class="flex h-dvh flex-col" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
-    <input ref="fileInput" type="file" multiple class="hidden" accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.qmd,.rmd,.txt,.zip,image/*,.svg,.svgz" @change="onFileInput" />
+    <input
+      ref="fileInput"
+      type="file"
+      multiple
+      class="hidden"
+      accept=".md,.markdown,.mdown,.mkd,.mkdn,.mdx,.qmd,.rmd,.txt,.zip,image/*,.svg,.svgz"
+      @change="onFileInput"
+    />
     <input ref="folderInput" type="file" class="hidden" webkitdirectory multiple @change="onFileInput" />
 
     <!-- Header -->
@@ -818,7 +853,9 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <span :class="i === crumbs.length - 1 ? 'text-ink truncate font-medium' : 'truncate'">{{ c }}</span>
           <span v-if="i < crumbs.length - 1" aria-hidden="true">/</span>
         </template>
-        <span v-if="file?.dirty" class="ml-1 rounded-full px-1.5 text-[11px]" style="background: var(--chip-on)" title="Edited in mdview, not downloaded yet">edited</span>
+        <span v-if="file?.dirty" class="ml-1 rounded-full px-1.5 text-[11px]" style="background: var(--chip-on)" title="Edited in mdview, not downloaded yet"
+          >edited</span
+        >
       </nav>
 
       <div class="ml-auto flex items-center gap-0.5">
@@ -884,9 +921,17 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <a class="menu-item" role="menuitem" href="/guide"><Icon name="book" />Guide and syntax reference</a>
           <a class="menu-item" role="menuitem" href="/guide#shortcuts"><Icon name="code" />Keyboard shortcuts</a>
           <div class="menu-sep" />
-          <a class="menu-item" role="menuitem" href="https://github.com/martin-sivak/mdview" target="_blank" rel="noopener"><Icon name="github" />Source code</a>
+          <a class="menu-item" role="menuitem" href="https://github.com/martin-sivak/mdview" target="_blank" rel="noopener"
+            ><Icon name="github" />Source code</a
+          >
         </UiMenu>
-        <button type="button" class="btn btn-icon" :aria-label="dark ? 'Light theme' : 'Dark theme'" :title="dark ? 'Light theme' : 'Dark theme'" @click="colorMode.preference = dark ? 'light' : 'dark'">
+        <button
+          type="button"
+          class="btn btn-icon"
+          :aria-label="dark ? 'Light theme' : 'Dark theme'"
+          :title="dark ? 'Light theme' : 'Dark theme'"
+          @click="colorMode.preference = dark ? 'light' : 'dark'"
+        >
           <Icon :name="dark ? 'sun' : 'moon'" />
         </button>
         <button
@@ -916,8 +961,17 @@ function onSearchPick(path: string, line: number | null, query: string) {
           :class="treeDrawer ? 'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:shadow-xl' : 'max-lg:hidden'"
         >
           <div class="flex h-full flex-col">
-            <div v-if="ws.label.value" class="text-muted border-line truncate border-b px-4 py-2.5 text-[12.5px]" :title="ws.label.value">{{ ws.label.value }}</div>
-            <FileTree class="min-h-0 flex-1" :paths="ws.paths.value" :current="ws.current.value" :dirty="dirtySet" @open="openFromTree" @remove="ws.removeFile" />
+            <div v-if="ws.label.value" class="text-muted border-line truncate border-b px-4 py-2.5 text-[12.5px]" :title="ws.label.value">
+              {{ ws.label.value }}
+            </div>
+            <FileTree
+              class="min-h-0 flex-1"
+              :paths="ws.paths.value"
+              :current="ws.current.value"
+              :dirty="dirtySet"
+              @open="openFromTree"
+              @remove="ws.removeFile"
+            />
           </div>
         </aside>
         <div v-if="treeDrawer" class="no-print fixed inset-0 z-10 bg-black/20 lg:hidden" @click="treeDrawer = false" />
@@ -939,7 +993,8 @@ function onSearchPick(path: string, line: number | null, query: string) {
           >
             <div v-if="file" class="px-5 pt-10 pb-32 sm:px-10 lg:px-14">
               <p v-if="missingCount && !editing" class="no-print text-muted mx-auto mb-6 max-w-[46rem] text-[12.5px]">
-                {{ missingCount }} image{{ missingCount === 1 ? " is" : "s are" }} referenced but not in the workspace. Drop each on its slot, or drop the image files anywhere to add them.
+                {{ missingCount }} image{{ missingCount === 1 ? " is" : "s are" }} referenced but not in the workspace. Drop each on its slot, or drop the image
+                files anywhere to add them.
               </p>
               <DocView
                 ref="docView"
@@ -973,7 +1028,12 @@ function onSearchPick(path: string, line: number | null, query: string) {
           </div>
         </main>
 
-        <aside v-if="file && settings.showOutline && !editing && !panel" data-tour="outline" aria-label="On this page" class="no-print pane border-line hidden w-[248px] flex-none border-l xl:block">
+        <aside
+          v-if="file && settings.showOutline && !editing && !panel"
+          data-tour="outline"
+          aria-label="On this page"
+          class="no-print pane border-line hidden w-[248px] flex-none border-l xl:block"
+        >
           <OutlinePanel :headings="headings" :scroller="scroller" :words="words" :version="renderTick" @go="goHeading" />
         </aside>
       </template>
@@ -998,7 +1058,10 @@ function onSearchPick(path: string, line: number | null, query: string) {
     </div>
 
     <!-- Drop overlay -->
-    <div v-if="dragging" class="no-print pointer-events-none fixed inset-0 z-50 flex gap-3 bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] p-3 backdrop-blur-[2px]">
+    <div
+      v-if="dragging"
+      class="no-print pointer-events-none fixed inset-0 z-50 flex gap-3 bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] p-3 backdrop-blur-[2px]"
+    >
       <div class="drop-target" :class="{ on: !hasFiles || dropZone === 'replace' }">
         <Icon name="upload" :size="28" />
         <p class="mt-3 text-[17px] font-medium">{{ hasFiles ? "Open instead" : "Drop to open" }}</p>
@@ -1031,7 +1094,15 @@ function onSearchPick(path: string, line: number | null, query: string) {
     </div>
 
     <SearchPalette :open="searchOpen" :paths="ws.mdPaths.value" :text-of="textOf" @close="searchOpen = false" @pick="onSearchPick" />
-    <OpenDialog :mode="openMode" :busy="remote.busy" :progress="remote.progress" :error="remote.error" @close="closeOpenDialog" @url="(u: string) => openUrl(u, 'dialog')" @paste="openPasted" />
+    <OpenDialog
+      :mode="openMode"
+      :busy="remote.busy"
+      :progress="remote.progress"
+      :error="remote.error"
+      @close="closeOpenDialog"
+      @url="(u: string) => openUrl(u, 'dialog')"
+      @paste="openPasted"
+    />
     <QuickTour :open="touring" @close="touring = false" />
     <ImageLightbox :src="lightbox.src" :alt="lightbox.alt" @close="lightbox = { src: null, alt: '' }" />
   </div>

@@ -28,7 +28,9 @@
     font-weight: 500;
     color: var(--ink);
     white-space: nowrap;
-    transition: background 0.12s, color 0.12s;
+    transition:
+      background 0.12s,
+      color 0.12s;
     cursor: pointer;
   }
   .btn:hover {

@@ -87,7 +87,10 @@ describe("front matter", () => {
 
 describe("flavours", () => {
   it("GFM: tables, task lists, strikethrough, autolinks, footnotes", () => {
-    const h = html("| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n~~gone~~ https://example.org\n\nNote[^1].\n\n[^1]: The note.", PROFILES.gfm.features);
+    const h = html(
+      "| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n~~gone~~ https://example.org\n\nNote[^1].\n\n[^1]: The note.",
+      PROFILES.gfm.features,
+    );
     expect(h).toContain('<div class="table-wrap"><table');
     expect(h).toMatch(/<input[^>]*type="checkbox"[^>]*checked/);
     expect(h).toContain("<s>gone</s>");
@@ -103,7 +106,9 @@ describe("flavours", () => {
     expect(h).toContain("<blockquote");
   });
   it("MkDocs admonitions and Pandoc / Docusaurus fenced divs", () => {
-    const h = html('!!! note "Heads up"\n    Body **bold**\n\n    - item\n\nafter\n\n???+ danger\n    open by default\n\n::: {.warning #w1}\nPandoc div\n:::\n\n:::tip[Docusaurus title]\nX\n:::\n\n::: aside\nplain div\n:::');
+    const h = html(
+      '!!! note "Heads up"\n    Body **bold**\n\n    - item\n\nafter\n\n???+ danger\n    open by default\n\n::: {.warning #w1}\nPandoc div\n:::\n\n:::tip[Docusaurus title]\nX\n:::\n\n::: aside\nplain div\n:::',
+    );
     expect(h).toMatch(/callout-note[\s\S]*Heads up[\s\S]*<strong>bold<\/strong>[\s\S]*<li>item<\/li>/);
     expect(h).toMatch(/<\/div><\/div>\s*<p[^>]*>after<\/p>/);
     expect(h).toMatch(/<details class="callout callout-danger"[^>]*open/);
@@ -166,16 +171,16 @@ describe("flavours", () => {
 
 describe("sanitising", () => {
   const vectors = [
-    '<script>alert(1)</script>',
+    "<script>alert(1)</script>",
     '<img src=x onerror="alert(1)">',
-    '[click](javascript:alert(1))',
+    "[click](javascript:alert(1))",
     '<a href="javascript:alert(1)">x</a>',
     '<iframe src="https://evil.example"></iframe>',
-    '<svg><script>alert(1)</script></svg>',
-    '<math><mtext><table><mglyph><style><img src=x onerror=alert(1)></style></mglyph></table></mtext></math>',
+    "<svg><script>alert(1)</script></svg>",
+    "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)></style></mglyph></table></mtext></math>",
     '<form action="https://evil.example"><input name=password></form>',
     '<div style="position:fixed;inset:0;background:url(https://evil.example/t.png)">overlay</div>',
-    '<style>body{display:none}</style>',
+    "<style>body{display:none}</style>",
     '<object data="x.swf"></object><embed src="x">',
     '<a href="data:text/html,<script>alert(1)</script>">d</a>',
     '<details open ontoggle="alert(1)">x</details>',
@@ -185,7 +190,9 @@ describe("sanitising", () => {
     expect(h).not.toMatch(/<script|onerror|ontoggle|href="\s*javascript:|<iframe|<form|<style|<object|<embed|url\(|position:\s*fixed|href="data:text\/html/i);
   });
   it("keeps harmless inline HTML and safe styles", () => {
-    const h = html('<p align="center"><img src="a.png" width="120"></p>\n\n<span style="color: red">red</span>\n\n<kbd>Ctrl</kbd> <details><summary>More</summary>Body</details>');
+    const h = html(
+      '<p align="center"><img src="a.png" width="120"></p>\n\n<span style="color: red">red</span>\n\n<kbd>Ctrl</kbd> <details><summary>More</summary>Body</details>',
+    );
     expect(h).toContain('align="center"');
     expect(h).toContain('style="color: red"');
     expect(h).toContain("<kbd>Ctrl</kbd>");

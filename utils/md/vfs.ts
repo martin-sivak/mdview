@@ -159,11 +159,7 @@ export function sortPaths(paths: string[]): string[] {
 /** The file to open first: a root README/index, else the first Markdown file. */
 export function pickEntry(paths: string[]): string | undefined {
   const md = sortPaths(paths.filter(isMarkdown));
-  return (
-    md.find((p) => /^(readme|index)\.[^/]+$/i.test(p)) ??
-    md.find((p) => /(^|\/)(readme|index)\.[^/]+$/i.test(p)) ??
-    md[0]
-  );
+  return md.find((p) => /^(readme|index)\.[^/]+$/i.test(p)) ?? md.find((p) => /(^|\/)(readme|index)\.[^/]+$/i.test(p)) ?? md[0];
 }
 
 /**

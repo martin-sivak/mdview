@@ -56,12 +56,20 @@ describe("cleanMermaidSvg is a sanitiser on its own", () => {
   it.each([
     ["iframe srcdoc", '<svg><foreignObject><iframe srcdoc="<script>alert(1)</script>"></iframe></foreignObject></svg>', /iframe|srcdoc/],
     ["event handlers", '<svg onload="alert(1)"><g onclick="alert(2)"><text onmouseover="x()">t</text></g></svg>', /on(load|click|mouseover)/],
-    ["srcset, poster, object data", '<svg><foreignObject><img srcset="http://x/a.png 1x"><video poster="http://x/p.png"></video><object data="http://x/o"></object></foreignObject></svg>', /srcset|poster|object|http:\/\/x/],
+    [
+      "srcset, poster, object data",
+      '<svg><foreignObject><img srcset="http://x/a.png 1x"><video poster="http://x/p.png"></video><object data="http://x/o"></object></foreignObject></svg>',
+      /srcset|poster|object|http:\/\/x/,
+    ],
     ["style @import", "<svg><style>@import url(http://x/a.css); .a{fill:red}</style></svg>", /@import|http:\/\/x/],
     ["escaped url in style", "<svg><style>.a{background:u\\72l(http://x/b.png)}</style></svg>", /x\/b\.png/],
-    ["image-set in style attribute", '<svg><rect style="fill:red;background:image-set(\'http://x/c.png\' 1x)"></rect></svg>', /image-set|x\/c\.png/],
+    ["image-set in style attribute", "<svg><rect style=\"fill:red;background:image-set('http://x/c.png' 1x)\"></rect></svg>", /image-set|x\/c\.png/],
     ["presentation attribute url", '<svg><rect fill="url(http://x/d.svg#g)" filter="url(https://x/e.svg#f)"></rect></svg>', /x\/(d|e)\.svg/],
-    ["SMIL set href", '<svg><a><set attributeName="href" to="http://x/f"></set><animate attributeName="xlink:href" values="http://x/g"></animate><text>l</text></a></svg>', /x\/(f|g)/],
+    [
+      "SMIL set href",
+      '<svg><a><set attributeName="href" to="http://x/f"></set><animate attributeName="xlink:href" values="http://x/g"></animate><text>l</text></a></svg>',
+      /x\/(f|g)/,
+    ],
   ])("removes %s", (_name, svg, bad) => {
     expect(clean(svg)).not.toMatch(bad);
   });

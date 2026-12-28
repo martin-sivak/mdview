@@ -13,7 +13,9 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
-    "test": "vitest run"
+    "test": "vitest run",
+    "format": "prettier --write \"components/**/*.vue\" \"composables/**/*.ts\" \"pages/**/*.vue\" \"plugins/**/*.ts\" \"utils/**/*.ts\" \"tests/**/*.ts\" \"assets/css/*.css\" app.vue nuxt.config.ts vitest.config.ts",
+    "format:check": "prettier --check \"components/**/*.vue\" \"composables/**/*.ts\" \"pages/**/*.vue\" \"plugins/**/*.ts\" \"utils/**/*.ts\" \"tests/**/*.ts\" \"assets/css/*.css\" app.vue nuxt.config.ts vitest.config.ts"
   },
   "engines": {
     "node": ">=22.12"

@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
 // The workspace composable: replace/add, collisions, confirmations, SVG display
 // copies and zip export. The tests share the module-level workspace and run in order.
-import { describe, expect, it, vi} from "vitest";
-vi.mock("idb-keyval", () => ({ get: async () => undefined, getMany: async (k: string[]) => k.map(() => undefined), set: async () => {}, setMany: async () => {}, del: async () => {} }));
+import { describe, expect, it, vi } from "vitest";
+vi.mock("idb-keyval", () => ({
+  get: async () => undefined,
+  getMany: async (k: string[]) => k.map(() => undefined),
+  set: async () => {},
+  setMany: async () => {},
+  del: async () => {},
+}));
 import { zipSync, strToU8, unzipSync } from "fflate";
 import { useWorkspace } from "../../composables/useWorkspace";
-let n = 0; const made: Blob[] = [];
-(URL as any).createObjectURL = (b: Blob) => { made.push(b); return `blob:${++n}`; };
+let n = 0;
+const made: Blob[] = [];
+(URL as any).createObjectURL = (b: Blob) => {
+  made.push(b);
+  return `blob:${++n}`;
+};
 (URL as any).revokeObjectURL = () => {};
-const rel = (f: File, p: string) => { Object.defineProperty(f, "webkitRelativePath", { value: p }); return f; };
+const rel = (f: File, p: string) => {
+  Object.defineProperty(f, "webkitRelativePath", { value: p });
+  return f;
+};
 const zipFile = (name: string, e: Record<string, string>) => new File([zipSync(Object.fromEntries(Object.entries(e).map(([k, v]) => [k, strToU8(v)])))], name);
 describe("workspace", () => {
   const ws = useWorkspace();
@@ -30,7 +43,8 @@ describe("workspace", () => {
   });
   it("replace asks when there are edits; cancel keeps them", async () => {
     ws.updateText("README.md", "edited");
-    const c = vi.fn(() => false); (globalThis as any).confirm = c;
+    const c = vi.fn(() => false);
+    (globalThis as any).confirm = c;
     expect(await ws.addFiles([{ path: "z.md", kind: "md", text: "z", size: 1 }], { replace: true })).toBe(false);
     expect(ws.files.value.get("README.md")!.text).toBe("edited");
     expect(ws.removeFile("README.md")).toBe(false);
@@ -38,7 +52,10 @@ describe("workspace", () => {
   });
   it("svg: original kept, only sanitised copy gets a URL; zip has no traversal", async () => {
     const svg = '<?xml version="1.0"?><!DOCTYPE svg [ <!ENTITY a "b"> ]><svg xmlns="http://www.w3.org/2000/svg" onload="x()"><rect/></svg>';
-    await ws.addFiles([{ path: "ai.svg", kind: "image", blob: new Blob([svg], { type: "image/svg+xml" }), size: svg.length }, { path: "../../escape.md", kind: "md", text: "e", size: 1 }]);
+    await ws.addFiles([
+      { path: "ai.svg", kind: "image", blob: new Blob([svg], { type: "image/svg+xml" }), size: svg.length },
+      { path: "../../escape.md", kind: "md", text: "e", size: 1 },
+    ]);
     expect(await ws.files.value.get("ai.svg")!.blob!.text()).toBe(svg);
     ws.urlFor("ai.svg");
     const shown = await made.at(-1)!.text();

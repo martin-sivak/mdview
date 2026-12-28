@@ -45,7 +45,11 @@ export function splitFrontMatter(src: string): Split {
     // a YAML block that does not parse as a map is most likely a thematic break
     // followed by a setext heading, not front matter: leave it in the body,
     // unless it starts like front matter (`key: …`) and is just broken YAML
-    const first = raw.split("\n").find((l) => l.trim())?.trim() ?? "";
+    const first =
+      raw
+        .split("\n")
+        .find((l) => l.trim())
+        ?.trim() ?? "";
     if (format === "yaml" && !data && !LOOKS_LIKE_KEY.test(first)) continue;
     return {
       frontMatter: { format, raw, data, error },
