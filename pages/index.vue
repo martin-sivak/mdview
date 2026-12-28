@@ -522,6 +522,15 @@ function downloadCurrent() {
   downloadFile(ws.current.value);
   ws.markClean([ws.current.value]);
 }
+// Edit button and ⌘E. On phones the drawer and the Settings sheet cover the
+// editor they would open, so opening it closes them.
+function toggleEditing() {
+  if (!editing.value) {
+    if (drawerSheet.value) treeDrawer.value = false;
+    if (settingsSheet.value) panel.value = null;
+  }
+  editing.value = !editing.value;
+}
 function reloadPage() {
   // a reload starts from what was saved on this device; edits not downloaded
   // would be gone, so the usual question comes first
@@ -603,9 +612,7 @@ function onKey(e: KeyboardEvent) {
     // closing the editor from inside it removes the focused element: hand
     // focus to the Edit/Preview button instead of letting it fall to <body>
     const fromEditor = editing.value && !!(e.target as HTMLElement).closest?.(".cm-editor");
-    // on phones the drawer would cover the editor it opens
-    if (drawerSheet.value) treeDrawer.value = false;
-    editing.value = !editing.value;
+    toggleEditing();
     if (fromEditor) nextTick(() => editButton.value?.focus());
   } else if (mod && key === "p" && file.value) {
     // print through the app so the preview catches up with the editor first
@@ -899,7 +906,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <button type="button" class="btn" data-tour="search" aria-label="Search (⌘K)" title="Search (⌘K)" @click="searchOpen = true">
             <Icon name="search" /><span class="kbd hidden lg:inline">⌘K</span>
           </button>
-          <button v-if="file" ref="editButton" type="button" class="btn" data-tour="edit" :aria-pressed="editing" title="Edit (⌘E)" @click="editing = !editing">
+          <button v-if="file" ref="editButton" type="button" class="btn" data-tour="edit" :aria-pressed="editing" title="Edit (⌘E)" @click="toggleEditing">
             <Icon :name="editing ? 'eye' : 'edit'" /><span class="hidden sm:inline">{{ editing ? "Preview" : "Edit" }}</span>
           </button>
           <UiMenu v-if="file" label="Export" align="right" data-tour="export">
