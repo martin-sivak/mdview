@@ -18,7 +18,7 @@
     "format:check": "prettier --check \"components/**/*.vue\" \"composables/**/*.ts\" \"pages/**/*.vue\" \"plugins/**/*.ts\" \"utils/**/*.ts\" \"tests/**/*.ts\" \"assets/css/*.css\" app.vue nuxt.config.ts vitest.config.ts"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": "24.x"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",

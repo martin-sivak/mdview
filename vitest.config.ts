@@ -15,6 +15,9 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     environment: "node",
     pool: "forks",
+    // Node 25+ defines its own global localStorage (undefined without
+    // --localstorage-file), which hides jsdom's in the test workers.
+    poolOptions: { forks: { execArgv: ["--no-experimental-webstorage"] } },
     fileParallelism: !ci,
     testTimeout: ci ? 180000 : 30000,
     hookTimeout: ci ? 180000 : 30000,

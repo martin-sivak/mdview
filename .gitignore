@@ -24,3 +24,6 @@ logs
 !.env.example
 
 
+
+# Vercel CLI and VERCEL=1 builds
+.vercel
