@@ -1107,3 +1107,45 @@ describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
     expectLinear("unclosed divs", (n) => "<div>\n\n".repeat(n), parse, 20000);
   }, 60000);
 });
+
+describe("round 9: #id inside attrs, fence classes", () => {
+  const html = (s: string) => renderMarkdown(s, ALL).html;
+  it("an #id after other attrs is an id, not a tag", () => {
+    expect(html("# H2 {.c #id2}")).toMatch(/<h1[^>]* class="user-c" id="id2">H2<\/h1>/);
+    expect(html("*a*{.c #id3}")).toContain('<em class="user-c" id="id3">a</em>');
+    expect(html("para {.p #id4}")).toMatch(/<p[^>]* class="user-p" id="id4">para<\/p>/);
+    expect(html("para\n{.p #id5}")).toMatch(/<p[^>]* class="user-p" id="id5">/);
+    expect(html("- li {.l #id7}")).toContain('<li class="user-l" id="id7">li</li>');
+    expect(html("`a`{#one #two}")).toContain('<code id="two">a</code>');
+    expect(html('*a*{.c d="e f" #g}')).toContain('id="g"');
+    expect(html("*a*{  .c   #d  }")).toContain('<em class="user-c" id="d">a</em>');
+    for (const s of ["# H2 {.c #id2}", "*a*{.c #id3}", "para {.p #id4}", "- li {.l #id7}", "`a`{#one #two}"]) {
+      expect(html(s), s).not.toContain('class="tag"');
+      expect(html(s), s).not.toContain("{");
+    }
+  });
+  it("tags elsewhere still work", () => {
+    expect(html("#tag")).toContain('<span class="tag">#tag</span>');
+    expect(html("text #tag")).toContain('text <span class="tag">#tag</span>');
+    expect(html("{not attrs #tag")).toContain('{not attrs <span class="tag">#tag</span>');
+    // braces mid-sentence aren't attrs for the plugin either
+    expect(html("text {a b #tag} more")).toContain('<span class="tag">#tag</span>');
+    // without the attrs feature, Obsidian reads it as a tag
+    expect(renderMarkdown("para {.p #t}", PROFILES.obsidian.features).html).toContain('<span class="tag">#t</span>');
+  });
+  it("finds attrs blocks in linear time", () => {
+    expectLinear(
+      "attrs and tags",
+      (n) => "a {.c #d} #t *e*{.f #g} {x #y ".repeat(n),
+      (s) => renderMarkdown(s, ALL),
+      2000,
+    );
+  }, 60000);
+  it("a code fence keeps its classes as well as its id", () => {
+    const h = html("```js {.numberLines #code}\nx\n```");
+    expect(h).toMatch(/<div class="code-block user-numberLines" id="code"/);
+    expect(h).toContain('<code class="language-js">');
+    expect(html("```mermaid {.wide}\ngraph TD; A-->B\n```")).toContain('class="mermaid-block user-wide"');
+    expect(html("```math {.big}\nx\n```")).toContain('class="math math-display user-big"');
+  });
+});

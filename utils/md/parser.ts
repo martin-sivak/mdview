@@ -180,7 +180,7 @@ export function createParser(f: FeatureSet): MarkdownIt {
   if (f.admonitions) md.use(admonitions);
   if (f.fencedDivs) md.use(fencedDivs);
   if (f.wikilinks) md.use(wikilinks).use(blockRefs);
-  if (f.hashtags) md.use(hashtags);
+  if (f.hashtags) md.use(hashtags, { attrs: f.attrs });
   if (f.mark) md.use(mark);
   if (f.subsup) md.use(sub).use(sup);
   if (f.insert) md.use(ins);
@@ -216,22 +216,23 @@ export function createParser(f: FeatureSet): MarkdownIt {
   md.renderer.rules.fence = ((tokens: Token[], idx: number, _opts: unknown, env: { hasMermaid?: boolean; hasCode?: boolean; hasMath?: boolean }) => {
     const tok = tokens[idx]!;
     const { lang, title } = parseInfo(tok.info);
-    // the id: a `^block` ref or `{#id}` names the whole block
+    // the id (a `^block` ref or `{#id}`) and `{.class}` name the whole block
     const lineAttr = blockAttrs(tok);
+    const extra = tok.attrGet("class") ? ` ${escapeHtml(String(tok.attrGet("class")))}` : "";
     if (f.math && (lang === "math" || (lang === "latex" && tok.info.trim() === "latex math"))) {
       env.hasMath = true;
-      return `<div class="math math-display"${lineAttr}>${escapeHtml(tok.content)}</div>\n`;
+      return `<div class="math math-display${extra}"${lineAttr}>${escapeHtml(tok.content)}</div>\n`;
     }
     if (f.mermaid && lang === "mermaid") {
       env.hasMermaid = true;
-      return `<div class="mermaid-block"${lineAttr}><pre class="mermaid-src">${escapeHtml(tok.content)}</pre></div>\n`;
+      return `<div class="mermaid-block${extra}"${lineAttr}><pre class="mermaid-src">${escapeHtml(tok.content)}</pre></div>\n`;
     }
     env.hasCode = true;
     const code = escapeHtml(tok.content);
     const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
     const cls = lang ? ` class="language-${escapeHtml(lang)}"` : "";
     const head = title ? `<div class="code-title">${escapeHtml(title)}</div>` : "";
-    return `<div class="code-block"${lineAttr}${langAttr}>${head}<pre><code${cls}>${code}</code></pre></div>\n`;
+    return `<div class="code-block${extra}"${lineAttr}${langAttr}>${head}<pre><code${cls}>${code}</code></pre></div>\n`;
   }) as RendererRule;
   md.renderer.rules.code_block = ((tokens: Token[], idx: number, _o: unknown, env: { hasCode?: boolean }) => {
     env.hasCode = true;

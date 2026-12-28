@@ -707,12 +707,67 @@ const BARE_URL = /:\/\/[^\s<]*/y;
 const TAG_RE = /#([\p{L}\p{N}_\-/]+)/uy;
 
 /** Obsidian `#tag` and `#nested/tag` (not headings, not `#123`) */
-export function hashtags(md: MarkdownIt): void {
+/** `{.c #id k=v k="a b"}`: what the attrs plugin reads as attributes */
+const ATTRS_BODY = /^\s*(?:(?:\.{1,2}[^\s{}"=.][^\s{}"=]*|#[^\s{}"=]+|[^\s{}"=.#][^\s{}"=]*(?:=(?:"(?:[^"\\]|\\.)*"|[^\s{}"]+))?)(?:\s+|(?=\s*$)))+\s*$/;
+
+const LINE_END = /[ \t]*(?:\n|$)/y;
+
+let attrsRanges: { state: StateInline | null; src: string; ranges: number[] } = { state: null, src: "", ranges: [] };
+
+/**
+ * Where the attrs blocks of an inline's source are, as [open, close, …]
+ * offsets: a `{…}` on one line whose body reads as attributes and which the
+ * attrs plugin would take, i.e. right after an element (`*a*{.c}`) or at the
+ * end of the line (`# H {.c #id}`). One pass, cached for the inline.
+ */
+function attrsBlocks(state: StateInline): number[] {
+  if (attrsRanges.state === state && attrsRanges.src === state.src) return attrsRanges.ranges;
+  const src = state.src;
+  const ranges: number[] = [];
+  const stop = /[{}\n]/g;
+  let i = 0;
+  for (;;) {
+    const open = src.indexOf("{", i);
+    if (open < 0) break;
+    stop.lastIndex = open + 1;
+    const m = stop.exec(src);
+    if (!m) break;
+    if (m[0] !== "}") {
+      i = m[0] === "{" ? m.index : m.index + 1;
+      continue;
+    }
+    const close = m.index;
+    i = close + 1;
+    const attached = open > 0 && !/\s/.test(src[open - 1]!);
+    LINE_END.lastIndex = close + 1;
+    const atEnd = LINE_END.test(src);
+    if ((attached || atEnd) && ATTRS_BODY.test(src.slice(open + 1, close))) ranges.push(open, close);
+  }
+  attrsRanges = { state, src, ranges };
+  return ranges;
+}
+
+/** Whether pos falls inside one of the [open, close] ranges (sorted, disjoint) */
+function inRanges(ranges: number[], pos: number): boolean {
+  let lo = 0;
+  let hi = ranges.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (pos < ranges[2 * mid]!) hi = mid - 1;
+    else if (pos > ranges[2 * mid + 1]!) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+export function hashtags(md: MarkdownIt, opts: { attrs?: boolean } = {}): void {
   md.inline.ruler.push("hashtag", (state: StateInline, silent: boolean) => {
     const pos = state.pos;
     if (state.src.charCodeAt(pos) !== 0x23) return false;
     const prev = pos > 0 ? state.src[pos - 1]! : " ";
     if (!/[\s([]/.test(prev)) return false;
+    // `{.c #id}` is an id for the attrs plugin, not a tag
+    if (opts.attrs && inRanges(attrsBlocks(state), pos)) return false;
     TAG_RE.lastIndex = pos;
     const m = TAG_RE.exec(state.src);
     if (!m || /^[\d/]+$/.test(m[1]!)) return false;
