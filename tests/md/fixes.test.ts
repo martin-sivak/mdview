@@ -1090,7 +1090,10 @@ describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
     expect(raw.split("<p>&lt;div&gt;</p>").length - 1).toBe(n - MAX_HTML_DEPTH);
     // inline raw HTML counts too
     const inline = parserFor(ALL).render("x " + "<span>".repeat(300) + "y", { lineOffset: 0 });
-    expect(inline.split("<span>").length - 1).toBe(MAX_HTML_DEPTH);
+    // the paragraph around them counts too (as markers for markdown's own elements)
+    const spans = inline.split("<span>").length - 1;
+    expect(spans).toBeLessThanOrEqual(MAX_HTML_DEPTH);
+    expect(spans).toBeGreaterThanOrEqual(MAX_HTML_DEPTH - 4);
     expect(inline).toContain("&lt;span&gt;");
   });
   it("closed, void and self-closing tags don't count toward the limit", () => {
@@ -1229,5 +1232,118 @@ describe("round 10: Pandoc fences name their language by class", () => {
     const box = frag(html("```{.python}\ndef f(): return 1\n```")) as HTMLElement;
     await hydrateCode(box);
     expect(box.querySelector("code.language-python span")).not.toBeNull();
+  });
+});
+
+describe("round 10 security: the depth model never undercounts (N9)", () => {
+  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
+  const domDepth = (html: string) => {
+    let max = 0;
+    const walk = (el: Element, d: number) => {
+      max = Math.max(max, d);
+      for (const c of Array.from(el.children)) walk(c, d + 1);
+    };
+    walk(new DOMParser().parseFromString(html, "text/html").body, 0);
+    return max;
+  };
+  const payloads: [string, (n: number) => string][] = [
+    ["pInDiv", (n) => "x <div>\n\n".repeat(n)],
+    ["svgBreakout", (n) => "<svg><p>\n\n" + "<div/>\n\n".repeat(n)],
+    ["svgBreakoutInline", (n) => "x <svg><p> y\n\n" + "z <div/> w\n\n".repeat(n)],
+    // shapes the model has to get right as well
+    ["span then div", (n) => "<span><div></span>\n\n".repeat(n)],
+    ["closer in a comment", (n) => "<div><!-- </div> -->\n\n".repeat(n)],
+    ["closer in an attribute", (n) => '<div><i title="</div>">\n\n'.repeat(n)],
+    ["closer in raw text", (n) => "<div><textarea></div></textarea>\n\n".repeat(n)],
+    ["closer in a bogus comment", (n) => "<div><? </div> ?>\n\n".repeat(n)],
+    ["button keeps the paragraph open", (n) => "x <button>\n\n".repeat(n)],
+    ["table keeps the list item open", (n) => "- x <table>\n\n".repeat(n)],
+    ["implied table rows", (n) => "<table><td>\n\n".repeat(n)],
+    ["svg integration point", (n) => "<svg><foreignObject>\n\n" + "<div/>\n\n".repeat(n)],
+    // a tag that ends the paragraph early, so its end tag no longer closes what follows
+    ["hr then span", (n) => "x <hr><span>\n\n".repeat(n)],
+    ["stray </p> then span", (n) => "x </p><span>\n\n".repeat(n)],
+    ["closed div then span", (n) => "x <div></div><span>\n\n".repeat(n)],
+    ["heading then span", (n) => "x <h2>y</h2><span>\n\n".repeat(n)],
+    // an end tag the parser stops at markdown's own list item
+    ["closer inside a list item", (n) => "<span>\n\n- </span>\n\n".repeat(n)],
+    ["callout kept open", (n) => "> [!note]\n> x <table>\n\n".repeat(n)],
+  ];
+  for (const [name, make] of payloads) {
+    it(`${name}: real nesting stays within the limit`, () => {
+      // markdown adds a few levels of its own (p, li, table rows)
+      expect(domDepth(raw(make(3000)))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 8);
+    }, 60000);
+  }
+  it("spans left open in tight list items: nesting beyond markdown's own stays within the limit", () => {
+    // a tight list item stays open across its nested list, and so does what its text opened
+    const make = (span: string) => Array.from({ length: 60 }, (_, d) => "  ".repeat(d % 30) + "- x " + span.repeat(100)).join("\n");
+    expect(domDepth(raw(make("<span>"))) - domDepth(raw(make("")))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 2);
+  });
+  for (const [name, make] of payloads.slice(0, 3))
+    it(`${name}: 400 KB parses in under a second, in linear time`, () => {
+      const unit = make(2).length - make(1).length;
+      const src = make(Math.round(400000 / unit));
+      // sanitising is jsdom's slow DOM; the same output takes ~0.5 s in Chrome
+      const s = performance.now();
+      renderMarkdown(src, ALL);
+      expect(performance.now() - s).toBeLessThan(5000);
+      const p = performance.now();
+      raw(src);
+      expect(performance.now() - p).toBeLessThan(1000);
+      expectLinear(name, make, raw, 10000);
+    }, 120000);
+
+  it(`the start-tag backstop is ${MAX_HTML_TAGS}`, () => {
+    expect(MAX_HTML_TAGS).toBeLessThanOrEqual(5000);
+    const h = raw("<b>x</b>\n\n".repeat(MAX_HTML_TAGS + 5));
+    expect(h.split("<b>").length - 1).toBe(MAX_HTML_TAGS);
+  });
+
+  it("leaves legitimate HTML alone", () => {
+    const rows = Array.from({ length: 300 }, (_, i) => `<tr><td>${i}</td><td>b</td><td>c</td></tr>`).join("\n");
+    const samples = [
+      "<details><summary>More</summary>\n\nHidden **text**.\n\n</details>",
+      '<svg viewBox="0 0 10 10" width="20"><g fill="red"><rect width="5" height="5"/><circle cx="7" cy="7" r="2"/></g></svg> inline',
+      `<table>\n<thead><tr><th>n</th><th>b</th><th>c</th></tr></thead>\n<tbody>\n${rows}\n</tbody>\n</table>`,
+      "<table><tr><td>a<td>b<tr><td>c<td>d</table>",
+      "<ul>\n<li>one\n<li>two\n<ul><li>nested<li>more</ul>\n<li>three\n</ul>",
+      "<dl><dt>t<dd>d<dt>t2<dd>d2</dl>",
+      "x <span>unclosed span in a paragraph\n\nnext paragraph",
+      "<p>one\n<p>two\n<p>three",
+      "a <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O, <mark>hi</mark>, <abbr title=x>X</abbr>",
+      "<div>\n<span>mismatched</b></span>\n</div>",
+      "<ruby>漢<rp>(</rp><rt>kan<rt>ji</ruby>",
+      "<select><option>a<option>b<optgroup label=g><option>c</select>",
+      "<!-- a comment with <div> inside -->\n\ntext",
+      "<pre>\n<b>bold</b> in pre\n</pre>",
+    ];
+    for (const s of samples) expect(raw(s), s).not.toContain("&lt;");
+    // repeated, they stay under the limits
+    expect(raw(samples.join("\n\n") + "\n\n")).not.toContain("&lt;");
+    expect(raw((samples.slice(3).join("\n\n") + "\n\n").repeat(40))).not.toContain("&lt;");
+  });
+});
+
+describe("round 10: the start-tag backstop spares long tables and lists", () => {
+  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
+  it("a closed 3,000-row × 5-cell HTML table stays HTML", () => {
+    const rows = Array.from({ length: 3000 }, (_, i) => `<tr><td>${i}</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>`).join("\n");
+    const h = raw(`<table>\n<thead><tr><th>n</th><th>a</th><th>b</th><th>c</th><th>d</th></tr></thead>\n<tbody>\n${rows}\n</tbody>\n</table>`);
+    expect(h).not.toContain("&lt;");
+    expect(h.split("<tr>").length - 1).toBe(3001);
+  });
+  it("a 6,000-item HTML list stays HTML", () => {
+    const h = raw(`<ul>\n${Array.from({ length: 6000 }, (_, i) => `<li>item ${i}</li>`).join("\n")}\n</ul>\n\n<dl>${"<dt>t<dd>d".repeat(3000)}</dl>`);
+    expect(h).not.toContain("&lt;");
+  });
+  it(`still trips after ${MAX_HTML_TAGS} counted tags`, () => {
+    const h = raw("<div></div>\n\n".repeat(MAX_HTML_TAGS + 1));
+    expect(h.split("<div>").length - 1).toBe(MAX_HTML_TAGS);
+    expect(h).toContain("&lt;div&gt;");
+  });
+  it("optgroup and ruby tags still count: outside select and ruby they nest", () => {
+    expect(raw("<optgroup>x</optgroup>\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;optgroup&gt;");
+    expect(raw("<rt>x</rt>\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;rt&gt;");
   });
 });
