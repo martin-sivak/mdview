@@ -1348,37 +1348,68 @@ export function capTableColumns(md: MarkdownIt): void {
  */
 export const MAX_HTML_DEPTH = 128;
 
-// elements that never hold others, or that the parser closes by itself when
-// the next one starts, so writing them unclosed doesn't nest
-const NON_NESTING = new Set(
-  "area base br col embed hr img input link meta param source track wbr p li dt dd option optgroup tr td th thead tbody tfoot colgroup caption rb rt rp".split(
-    " ",
-  ),
-);
+// elements the parser closes by itself when the next one starts, so writing
+// them unclosed doesn't nest
+const NON_NESTING = new Set("p li dt dd option optgroup tr td th thead tbody tfoot colgroup caption rb rt rp".split(" "));
 const HTML_TAG = /<(\/?)([a-zA-Z][\w-]*)\b[^>]*?(\/?)>/g;
+const VOID = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+// the parser carries these over into the next paragraph instead of closing them
+const FORMATTING = new Set("a b big code em font i nobr s small strike strong tt u".split(" "));
+/** Raw-HTML start tags in one document before the rest shows as text: a backstop the depth model can't be argued out of */
+export const MAX_HTML_TAGS = 20000;
 
 /**
- * Counts how deep raw HTML nests, in document order, and shows raw HTML past
- * MAX_HTML_DEPTH as escaped text. A plain scan of the HTML tokens' tags; any
- * markup a real document uses stays far below the limit.
+ * Follows raw HTML the way the browser's parser nests it, in document order,
+ * and shows raw HTML as escaped text once it would nest past MAX_HTML_DEPTH
+ * or after MAX_HTML_TAGS start tags. A stack of open elements:
+ * - `/>` closes only a void element, or any element inside svg/math
+ * - a closer pops down to the nearest open element of its name, and is
+ *   ignored when there is none (a bare counter went down on `</b>`, and
+ *   stayed up on `<div/>`, so nesting crept past the limit)
+ * - elements opened inside a paragraph end with it, apart from formatting
+ *   elements, which the parser reopens in the next one
+ * The stack never holds more than MAX_HTML_DEPTH + 1 names, so each closer's
+ * search is bounded and the scan stays linear.
  */
 export function capHtmlDepth(md: MarkdownIt): void {
   md.core.ruler.push("html_depth", (state: StateCore) => {
-    let depth = 0;
+    const stack: string[] = [];
+    let foreign = 0;
+    let tags = 0;
     let over = false;
+    const pop = () => {
+      const name = stack.pop()!;
+      if (name === "svg" || name === "math") foreign--;
+    };
     const visit = (tok: Token) => {
       if (over) return true;
       for (const m of tok.content.matchAll(HTML_TAG)) {
         const name = m[2]!.toLowerCase();
-        if (m[3] || NON_NESTING.has(name)) continue;
-        depth = m[1] ? Math.max(0, depth - 1) : depth + 1;
+        if (m[1]) {
+          const at = stack.lastIndexOf(name);
+          if (at >= 0) while (stack.length > at) pop();
+          continue;
+        }
+        if (++tags > MAX_HTML_TAGS) return (over = true);
+        if (VOID.has(name) || NON_NESTING.has(name) || (m[3] && foreign > 0)) continue;
+        stack.push(name);
+        if (name === "svg" || name === "math") foreign++;
+        if (stack.length > MAX_HTML_DEPTH) return (over = true);
       }
-      if (depth > MAX_HTML_DEPTH) over = true;
-      return over;
+      return false;
     };
     for (const tok of state.tokens) {
-      if (tok.type === "html_block" && visit(tok)) tok.type = "html_block_text";
-      else if (tok.type === "inline" && tok.children) for (const c of tok.children) if (c.type === "html_inline" && visit(c)) c.type = "text";
+      if (tok.type === "html_block") {
+        if (visit(tok)) tok.type = "html_block_text";
+      } else if (tok.type === "inline" && tok.children) {
+        const mark = stack.length;
+        for (const c of tok.children) if (c.type === "html_inline" && visit(c)) c.type = "text";
+        if (over) continue;
+        // the paragraph's end closes what was opened in it, formatting aside
+        const kept = stack.slice(mark).filter((n) => FORMATTING.has(n));
+        while (stack.length > mark) pop();
+        for (const n of kept) stack.push(n);
+      }
     }
   });
   md.renderer.rules.html_block_text = (tokens: Token[], idx: number) => `<p>${escapeHtml(tokens[idx]!.content.trimEnd())}</p>\n`;

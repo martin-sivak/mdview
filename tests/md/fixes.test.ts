@@ -11,7 +11,7 @@ import { REFERENCE } from "../../utils/md/guide";
 import { findByName } from "../../utils/md/links";
 import MarkdownIt from "markdown-it";
 import { attrs as attrsPlugin } from "@mdit/plugin-attrs";
-import { MAX_HTML_DEPTH, MAX_TABLE_COLUMNS, inlineAttrs } from "../../utils/md/plugins";
+import { MAX_HTML_DEPTH, MAX_HTML_TAGS, MAX_TABLE_COLUMNS, inlineAttrs } from "../../utils/md/plugins";
 import { basename, dirname, isImage, isMarkdown, stem } from "../../utils/md/paths";
 
 const ALL = PROFILES.everything.features;
@@ -1147,5 +1147,57 @@ describe("round 9: #id inside attrs, fence classes", () => {
     expect(h).toContain('<code class="language-js">');
     expect(html("```mermaid {.wide}\ngraph TD; A-->B\n```")).toContain('class="mermaid-block user-wide"');
     expect(html("```math {.big}\nx\n```")).toContain('class="math math-display user-big"');
+  });
+});
+
+describe("round 9 security: raw HTML depth follows the parser (N8)", () => {
+  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
+  /** How deep the browser's parser would nest the rendered HTML */
+  const domDepth = (html: string) => {
+    let max = 0;
+    const walk = (el: Element, d: number) => {
+      max = Math.max(max, d);
+      for (const c of Array.from(el.children)) walk(c, d + 1);
+    };
+    walk(new DOMParser().parseFromString(html, "text/html").body, 0);
+    return max;
+  };
+  const payloads: [string, string][] = [
+    ["<div/>", "<div/>\n\n"],
+    ["<span></b>", "x <span></b> "],
+    ["<div></span>", "<div></span>\n\n"],
+  ];
+  for (const [name, unit] of payloads) {
+    it(`${name}: the parser's nesting stays within the limit`, () => {
+      // the markdown around it adds a few levels (p, and so on)
+      expect(domDepth(raw(unit.repeat(3000)))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 4);
+    }, 30000);
+    it(`${name}: 400 KB parses quickly, in linear time`, () => {
+      const src = unit.repeat(Math.round(400000 / unit.length));
+      const s = performance.now();
+      const h = raw(src);
+      expect(performance.now() - s).toBeLessThan(1000);
+      expect((h.match(/<(?:div|span)[\s/>]/g) ?? []).length).toBeLessThanOrEqual(MAX_HTML_DEPTH);
+      expectLinear(name, (n) => unit.repeat(n), raw, 20000);
+    }, 60000);
+  }
+  it(`escapes raw HTML after ${MAX_HTML_TAGS} start tags`, () => {
+    const h = raw("<i>x</i>\n\n".repeat(MAX_HTML_TAGS + 10));
+    expect(h.split("<i>").length - 1).toBe(MAX_HTML_TAGS);
+    expect(h).toContain("&lt;i&gt;x&lt;/i&gt;");
+  });
+  it("leaves ordinary HTML alone", () => {
+    const doc = [
+      "<div class=a>\n<div>\n\ninner\n\n</div>\n</div>",
+      "line<br/>break <br> and <img src=a.png/> and <hr/>",
+      '<svg width="10" height="10"><g><rect width="5" height="5"/><circle r="2"/><path d="M0 0"/></g></svg>',
+      "<math><mi>x</mi><mspace/></math>",
+      "<div>\n<span>mismatched</b></span>\n</div>",
+      "<details><summary>s</summary>\n\nbody\n\n</details>",
+      "x <span>open in one paragraph",
+    ].join("\n\n");
+    expect(raw(doc)).not.toContain("&lt;");
+    // repeated many times it stays well under the limits
+    expect(raw((doc + "\n\n").repeat(200))).not.toContain("&lt;");
   });
 });
