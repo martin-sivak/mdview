@@ -71,8 +71,12 @@ interface StoredWorkspace {
   baseUrl?: string;
   savedAt?: number;
   rev?: number;
+  /** Which workspace this is (see wsId); absent in records saved before it existed */
+  id?: string;
 }
 interface Backup {
+  /** The stored workspace (StoredWorkspace.id) its texts and patches belong to */
+  id?: string;
   rev: number;
   tab: string;
   savedAt: number;
@@ -93,6 +97,16 @@ const storedTexts = new Map<string, string>();
 const cleanTexts = new Map<string, string>();
 /** When this tab last wrote the unload backup */
 let backupWrittenAt = 0;
+/**
+ * Identity of the workspace in memory, new on every replace and close, and of
+ * the one in storage as this tab last loaded or wrote it. The unload backup is
+ * tagged with it and applies only to that very workspace: after a replace
+ * whose save never finished, the new workspace's texts were applied by path
+ * onto the old one (its README getting the new README's text).
+ */
+let wsId = "";
+let storedWsId = "";
+const newWsId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 
 const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
 /** Revision of the stored workspace this tab last loaded or wrote */
@@ -222,6 +236,11 @@ async function addFiles(
     revokeAll();
     files.value = new Map();
     baseUrl.value = undefined;
+    // a different workspace: nothing of the old one is a base for its backups,
+    // and until it is stored there is no backup at all (see writeBackup)
+    wsId = newWsId();
+    storedTexts.clear();
+    clearBackup();
   }
   const result: AddResult = { paths: [], renamed: 0 };
   const taken = ciSet(files.value.keys());
@@ -292,6 +311,7 @@ async function closeAll() {
   structure.value++;
   cancelSave();
   storedTexts.clear();
+  wsId = newWsId();
   revokeAll();
   files.value = new Map();
   current.value = null;
@@ -308,6 +328,8 @@ async function closeAll() {
     await idbDel(IDB_KEY);
     await idbSetMany([[IDB_REV, { rev, tab: TAB } satisfies RevMeta]]);
     knownRev = rev;
+    // nothing stored now: files opened next have no stored base either
+    storedWsId = wsId;
     announce(rev);
   }).catch(() => {});
 }
@@ -423,7 +445,6 @@ async function fromDataTransfer(dt: DataTransfer): Promise<File[]> {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let maxTimer: ReturnType<typeof setTimeout> | undefined;
-let lastMaxWait = 1500;
 let maxDue = 0;
 /** Size of the dirty texts last written to the unload backup successfully */
 let provenBackup = 0;
@@ -498,7 +519,6 @@ function scheduleSave() {
     // writeIssued). While a save is running, later edits wait for the timers
     // below, so a burst of keys does not queue one full save each.
     cancelSave();
-    lastMaxWait = MAX_WAIT_NO_BACKUP;
     let release!: () => void;
     const p = new Promise<void>((r) => (release = r));
     const handedOver = () => {
@@ -509,13 +529,13 @@ function scheduleSave() {
     save(handedOver).finally(handedOver);
     return;
   }
-  lastMaxWait = covered ? MAX_WAIT : MAX_WAIT_NO_BACKUP;
+  const maxWait = covered ? MAX_WAIT : MAX_WAIT_NO_BACKUP;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(runSave, 400);
-  const due = Date.now() + lastMaxWait;
+  const due = Date.now() + maxWait;
   if (maxTimer === undefined || due < maxDue) {
     clearTimeout(maxTimer);
-    maxTimer = setTimeout(runSave, lastMaxWait);
+    maxTimer = setTimeout(runSave, maxWait);
     maxDue = due;
   }
 }
@@ -564,7 +584,7 @@ function unsaved(f: WsFile): boolean {
 }
 
 function backupPossible(): boolean {
-  if (backupFailed) return false;
+  if (backupFailed || wsId !== storedWsId) return false;
   let size = 0;
   for (const f of files.value.values()) {
     if (!unsaved(f)) continue;
@@ -606,6 +626,13 @@ function flushSave() {
 
 /** Write the unload backup; false when it could not be (too big, or refused) */
 function writeBackup(): boolean {
+  // A replacing save has not landed: storage still holds the old workspace,
+  // and these texts must not be applied to it. Without a backup a reload finds
+  // the old workspace intact, with the notice that the write did not finish.
+  if (wsId !== storedWsId) {
+    lsRemove(BACKUP_KEY);
+    return false;
+  }
   try {
     const texts: Record<string, string | TextPatch> = {};
     for (const f of files.value.values()) {
@@ -618,7 +645,7 @@ function writeBackup(): boolean {
     }
     if (Object.keys(texts).length === 0) return true;
     const now = Date.now();
-    const json = JSON.stringify({ rev: knownRev, tab: TAB, savedAt: now, files: texts } satisfies Backup);
+    const json = JSON.stringify({ id: wsId, rev: knownRev, tab: TAB, savedAt: now, files: texts } satisfies Backup);
     // too big for a synchronous write: these edits rely on the IndexedDB save alone (scheduleSave saves sooner)
     if (json.length > BACKUP_MAX) {
       lsRemove(BACKUP_KEY);
@@ -654,7 +681,14 @@ function clearBackup() {
 
 async function save(onIssued?: () => void) {
   if (staleTab.value) return;
-  const record: StoredWorkspace = { files: [...files.value.values()], current: current.value, label: label.value, baseUrl: baseUrl.value, savedAt: Date.now() };
+  const record: StoredWorkspace = {
+    files: [...files.value.values()],
+    current: current.value,
+    label: label.value,
+    baseUrl: baseUrl.value,
+    savedAt: Date.now(),
+    id: wsId,
+  };
   storedCurrent = record.current;
   const gen = generation;
   saving++;
@@ -683,6 +717,7 @@ async function save(onIssued?: () => void) {
       lsRemove(SAVING_KEY);
       knownRev = rev;
       contentGen = gen;
+      storedWsId = record.id!;
       storedTexts.clear();
       for (const f of record.files) if (f.kind === "md") storedTexts.set(f.path, f.text ?? "");
       // only a save at least as new as the backup replaces it: a save that was
@@ -731,7 +766,9 @@ async function doRestore() {
     // no save followed them, or only the same tab's own saves did (possibly
     // dropped mid-unload: savedAt tells). Another tab's later save wins.
     const backup = readBackup();
-    const fresh = backup && (backup.rev === knownRev || (meta?.tab === backup.tab && backup.savedAt >= (data?.savedAt ?? 0)));
+    // ...and only to the workspace it was made from (a replace may not have been stored)
+    wsId = storedWsId = data?.id ?? "";
+    const fresh = backup && (backup.id ?? "") === wsId && (backup.rev === knownRev || (meta?.tab === backup.tab && backup.savedAt >= (data?.savedAt ?? 0)));
     const extra = fresh ? backup.files : null;
     if (backup && !extra) clearBackup();
     const list = (data?.files ?? []).map(typedByPath);
@@ -790,6 +827,8 @@ async function doRestore() {
         // too large, damaged or out of memory: keep it stored for a later try, and say so
         readFailed = true;
         storageError.value = UNREADABLE_MESSAGE;
+        // what is stored is unknown: no backup until this tab has stored its own workspace
+        storedWsId = "\u0000unreadable";
         // its small revision record still reads: files opened later are saved as the next revision, not refused as stale
         knownRev = ((await idbGet(IDB_REV).catch(() => undefined)) as RevMeta | undefined)?.rev ?? knownRev;
       }
@@ -879,8 +918,8 @@ export function useWorkspace() {
     writeIssued,
     staleTab,
     structure,
-    /** For tests: whether saves use the short wait (no unload backup possible) */
-    _saveMaxWait: () => lastMaxWait,
+    /** For tests: the wait an edit made now would get (400 ms when no unload backup could hold it) */
+    _saveMaxWait: () => (backupPossible() ? MAX_WAIT : MAX_WAIT_NO_BACKUP),
     /** Resolves once a running restore() has finished (at once if none is running) */
     ready: () => restoring ?? Promise.resolve(),
     fromFileList,

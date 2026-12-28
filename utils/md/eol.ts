@@ -18,16 +18,39 @@ export function toEditorText(text: string): string {
   return text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
 }
 
+/** Whether the text uses more than one kind of line break */
+export function mixedEndings(text: string, eol: LineEnding = lineEnding(text)): boolean {
+  if (eol === "\r\n") return /\r(?!\n)|(?<!\r)\n/.test(text);
+  return eol === "\r" && text.includes("\n");
+}
+
+interface Eol {
+  eol: LineEnding;
+  /** A file with mixed line breaks, kept as opened (and in the editor's form) */
+  original?: string;
+  originalForm?: string;
+}
+
 /**
  * The editor's side of it, given CodeMirror's state module (loaded lazily by
  * the editor, so only its types are imported here): `of(doc)` fixes a new
  * state's line ending from its initial text, `textOf(state)` hands the text
- * out with that ending.
+ * out with that ending. A file with mixed endings is written with its main
+ * one once edited, but while its text is back to what was opened (an edit
+ * undone) it comes out byte for byte as opened, so it is not "edited".
  */
 export function eolSupport(cm: Pick<typeof import("@codemirror/state"), "Facet">) {
-  const facet = cm.Facet.define<LineEnding, LineEnding>({ combine: (v) => v[0] ?? "\n" });
+  const facet = cm.Facet.define<Eol, Eol>({ combine: (v) => v[0] ?? { eol: "\n" } });
   return {
-    of: (doc: string) => facet.of(lineEnding(doc)),
-    textOf: (state: import("@codemirror/state").EditorState) => state.doc.sliceString(0, state.doc.length, state.facet(facet)),
+    of: (doc: string) => {
+      const eol = lineEnding(doc);
+      return facet.of(mixedEndings(doc, eol) ? { eol, original: doc, originalForm: toEditorText(doc) } : { eol });
+    },
+    textOf: (state: import("@codemirror/state").EditorState) => {
+      const { eol, original, originalForm } = state.facet(facet);
+      // the length first: the full comparison only when it can match
+      if (original !== undefined && state.doc.length === originalForm!.length && state.doc.toString() === originalForm) return original;
+      return state.doc.sliceString(0, state.doc.length, eol);
+    },
   };
 }

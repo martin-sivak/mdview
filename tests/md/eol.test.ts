@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState, Facet, type Transaction } from "@codemirror/state";
 import { history, undo } from "@codemirror/commands";
-import { eolSupport, lineEnding, toEditorText } from "../../utils/md/eol";
+import { eolSupport, lineEnding, mixedEndings, toEditorText } from "../../utils/md/eol";
 
 const eol = eolSupport({ Facet });
 const make = (doc: string) => EditorState.create({ doc, extensions: [history(), eol.of(doc)] });
@@ -59,5 +59,25 @@ describe("line endings in the editor", () => {
     const next = s.update({ changes: { from, to: from + 1, insert: "x" } }).state;
     expect(next.doc.toString()).toBe(target);
     expect(eol.textOf(next)).toBe("- [ ] a\r\n- [x] b\r\n");
+  });
+});
+
+describe("mixed line endings (round 9)", () => {
+  const mixed = "# Mixed\r\n\r\nline b\nline c\rline d\r\n";
+  it("is detected", () => {
+    expect(lineEnding(mixed)).toBe("\r\n");
+    expect(mixedEndings(mixed)).toBe(true);
+    expect(mixedEndings(crlf)).toBe(false);
+    expect(mixedEndings("a\rb\nc")).toBe(true);
+    expect(mixedEndings("a\nb\n")).toBe(false);
+  });
+  it("comes out as opened, and undo back to it is byte-identical", () => {
+    let s = make(mixed);
+    expect(eol.textOf(s)).toBe(mixed);
+    s = s.update({ changes: { from: s.doc.length, insert: "Z" } }).state;
+    // a real edit writes the main ending throughout
+    expect(eol.textOf(s)).toBe("# Mixed\r\n\r\nline b\r\nline c\r\nline d\r\nZ");
+    s = run(s, undo);
+    expect(eol.textOf(s)).toBe(mixed);
   });
 });

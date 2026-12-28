@@ -354,12 +354,12 @@ describe("round 8: an edit the unload backup cannot hold is saved at once", () =
     a.updateText("big.md", paste + base);
     const issued = a.writeIssued();
     expect(issued).not.toBeNull();
+    expect(a._saveMaxWait()).toBe(400);
     // microtasks only: no timer has fired (a long render would hold them back)
     await issued;
     await Promise.resolve();
     const stored = db.store.get("mdview.workspace.v1") as { files: { text: string }[] };
     expect(stored.files[0]!.text).toBe(paste + base);
-    expect(a._saveMaxWait()).toBe(400);
   });
   it("keys typed while that save runs do not each start a full save", async () => {
     vi.useFakeTimers();
@@ -435,5 +435,89 @@ describe("round 8: undoing back to the original clears 'edited'", () => {
     a.flushSave();
     db.dropWrites = false;
     expect((await newTab()).files.value.get("a.md")!.text).toBe("original");
+  });
+});
+
+describe("round 9: the unload backup belongs to one stored workspace", () => {
+  const A = () => [md("README.md", "A readme"), md("a2.md", "a2"), md("a3.md", "a3")];
+  const B = () => [md("README.md", "B readme"), md("data.md", "B data")];
+  it("a replace whose save was dropped reopens the old workspace intact, with the notice", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles(A(), { replace: true, label: "nested" });
+    await settle();
+    db.dropWrites = true; // the replacing write is still running when the page unloads
+    await a.addFiles(B(), { replace: true, label: "bwork" });
+    a.flushSave();
+    await vi.advanceTimersByTimeAsync(0); // the dropped writes reach IndexedDB
+    expect(localStorage.getItem("mdview.unsaved.v1")).toBeNull();
+    db.dropWrites = false;
+    const b = await newTab();
+    expect([...b.files.value.keys()].sort()).toEqual(["README.md", "a2.md", "a3.md"]);
+    expect(b.files.value.get("README.md")!.text).toBe("A readme");
+    expect(b.dirtyCount.value).toBe(0);
+    expect(b.label.value).toBe("nested");
+    expect(b.storageError.value).toMatch(/not saved completely/);
+    // and nothing was saved over it, so the notice shows again on the next open
+    await settle();
+    expect((await newTab()).storageError.value).toMatch(/not saved completely/);
+  });
+  it("edits to the new workspace before its save lands are not applied to the old one either", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles(A(), { replace: true });
+    await settle();
+    db.dropWrites = true;
+    await a.addFiles(B(), { replace: true });
+    a.updateText("README.md", "B readme, edited");
+    a.flushSave();
+    await vi.advanceTimersByTimeAsync(0);
+    db.dropWrites = false;
+    const b = await newTab();
+    expect(b.files.value.get("README.md")!.text).toBe("A readme");
+    expect(b.files.value.has("data.md")).toBe(false);
+  });
+  it("a backup tagged with another workspace is ignored even at the same revision", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles(A(), { replace: true });
+    await settle();
+    const rev = (db.store.get("mdview.workspace.v1") as { rev: number }).rev;
+    localStorage.setItem("mdview.unsaved.v1", JSON.stringify({ id: "other", rev, tab: "x", savedAt: Date.now(), files: { "README.md": "foreign" } }));
+    expect((await newTab()).files.value.get("README.md")!.text).toBe("A readme");
+  });
+  it("a replace whose save completed reopens the new workspace, and its edits are backed up again", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles(A(), { replace: true });
+    await settle();
+    await a.addFiles(B(), { replace: true, label: "bwork" });
+    await settle();
+    a.updateText("README.md", "B readme, edited");
+    db.dropWrites = true;
+    a.flushSave();
+    db.dropWrites = false;
+    const b = await newTab();
+    expect([...b.files.value.keys()].sort()).toEqual(["README.md", "data.md"]);
+    expect(b.files.value.get("README.md")!.text).toBe("B readme, edited");
+    expect(b.storageError.value).toBe("");
+  });
+  it("closing the tab during a long replacing save (t66): old workspace intact, with the notice", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    await a.addFiles(A(), { replace: true, label: "nested" });
+    await settle();
+    db.hold = true; // a 100 MB write: still running at close
+    await a.addFiles([md("README.md", "Huge120"), md("big.md", "x".repeat(5000))], { replace: true });
+    await settle();
+    expect(db.held.length).toBe(1);
+    a.flushSave(); // pagehide
+    db.held = []; // the browser drops it
+    db.hold = false;
+    const b = await newTab();
+    expect(b.label.value).toBe("nested");
+    expect(b.files.value.get("README.md")!.text).toBe("A readme");
+    expect(b.dirtyCount.value).toBe(0);
+    expect(b.storageError.value).toMatch(/not saved completely/);
   });
 });
