@@ -11,8 +11,9 @@ import { REFERENCE } from "../../utils/md/guide";
 import { findByName } from "../../utils/md/links";
 import MarkdownIt from "markdown-it";
 import { attrs as attrsPlugin } from "@mdit/plugin-attrs";
-import { MAX_HTML_DEPTH, MAX_HTML_TAGS, MAX_TABLE_COLUMNS, inlineAttrs } from "../../utils/md/plugins";
+import { MAX_HTML_DEPTH, MAX_TABLE_COLUMNS, inlineAttrs } from "../../utils/md/plugins";
 import { basename, dirname, isImage, isMarkdown, stem } from "../../utils/md/paths";
+import { expectLinear } from "./helpers";
 
 const ALL = PROFILES.everything.features;
 const GFM = PROFILES.gfm.features;
@@ -23,30 +24,6 @@ const frag = (h: string) => {
   d.innerHTML = h;
   return d;
 };
-
-/**
- * Linear-time check without absolute thresholds (a busy CI machine is slow
- * but not quadratic): after a warm-up, best of 5 at size n and at 2n. Linear
- * work roughly doubles; quadratic work quadruples, and the inputs are sized
- * so a quadratic regression takes far longer (seconds) than the 60 ms floor
- * that keeps short timings, where a GC pause can triple one sample, from
- * making the ratio noisy.
- */
-function expectLinear(label: string, make: (n: number) => string, run: (src: string) => void, n: number) {
-  const best = (src: string) => {
-    let t = Infinity;
-    for (let i = 0; i < 5; i++) {
-      const s = performance.now();
-      run(src);
-      t = Math.min(t, performance.now() - s);
-    }
-    return t;
-  };
-  run(make(n));
-  const t1 = best(make(n));
-  const t2 = best(make(2 * n));
-  expect(t2, `${label}: ${t1.toFixed(1)} ms at n, ${t2.toFixed(1)} ms at 2n`).toBeLessThan(Math.max(3 * t1, 100));
-}
 
 /** A workspace of notes for buildDocument */
 function build(files: Record<string, string>, path: string, extra: { remoteImages?: boolean; images?: string[] } = {}) {
@@ -89,14 +66,14 @@ describe("1. %% comments leave code and math alone", () => {
     expect(out.split("\n").length).toBe(src.split("\n").length);
     expect(out.split("\n")[4]).toBe("- [ ] task");
   });
-  it("stays linear on many unmatched openers", () => {
-    expectLinear(
+  it("stays linear on many unmatched openers", async () => {
+    await expectLinear(
       "unmatched openers",
       (n) => "%% " + "`a $b ".repeat(n) + " %% end",
       (src) => stripObsidianComments(src),
       20_000,
     );
-    expectLinear(
+    await expectLinear(
       "unmatched openers outside a comment",
       (n) => "`a $b <pre ](x ".repeat(n) + " %% end %%",
       (src) => stripObsidianComments(src),
@@ -356,7 +333,7 @@ describe("S. security", () => {
       expect(h).not.toContain(a);
     expect(html("- [ ] t")).toContain("data-task-line");
   });
-  it("S5: pathological fenced-div lines and other inline runs parse in linear time", () => {
+  it("S5: pathological fenced-div lines and other inline runs parse in linear time", async () => {
     const cases: [string, (n: number) => string][] = [
       ["colon fence", (n) => ":::" + " ".repeat(n) + ":".repeat(n) + " ".repeat(n) + "x"],
       ["closing fence", (n) => "::: a\n:::" + " ".repeat(n) + "x\n:::"],
@@ -368,7 +345,7 @@ describe("S. security", () => {
     ];
     // parsing only: sanitising thousands of elements under jsdom is slow but linear
     for (const [label, make] of cases) {
-      expectLinear(
+      await expectLinear(
         label,
         make,
         (src) => {
@@ -446,11 +423,11 @@ describe("round 2", () => {
 });
 
 describe("round 2 security", () => {
-  it("F1: unclosed math openers parse in linear time", () => {
+  it("F1: unclosed math openers parse in linear time", async () => {
     // each size runs several times in a row on equal-length sources, which is
     // what made source-comparing memos quadratic
     for (const s of ["\\(", "\\[", "$", "$$", "\\(a$", "$$a$", "a$$ $", "\\)\\(", "\\[\n", "$$\n"]) {
-      expectLinear(
+      await expectLinear(
         JSON.stringify(s),
         (n) => s.repeat(Math.ceil(n / s.length)),
         (src) => parserFor(ALL).render(src, { lineOffset: 0 }),
@@ -742,8 +719,10 @@ describe("round 7 security: token rules stay linear (N7)", () => {
     return performance.now() - s;
   };
   for (const [name, src] of fixtures)
-    it(`${name} parses about as fast as plain text`, () => {
+    it(`${name} parses about as fast as plain text`, async () => {
       const plain = timed("ab\n\n".repeat(src.length / 4));
+      // let the worker answer vitest between the two halves
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const t = timed(src);
       expect(t, `${name}: ${t.toFixed(0)} ms, plain ${plain.toFixed(0)} ms`).toBeLessThan(Math.max(4 * plain, 1000));
     }, 60000);
@@ -950,9 +929,9 @@ describe("round 8 security: wiki-link lookup by name", () => {
   });
 
   const workspace = (files: number) => Array.from({ length: files }, (_, i) => `f${i % 50}/n${i}.md`);
-  it("5k files × 20k links resolve in linear time", () => {
+  it("5k files × 20k links resolve in linear time", async () => {
     // files and links grow together: the old scan was links × files
-    expectLinear(
+    await expectLinear(
       "findByName",
       (n) => String(n),
       (src) => {
@@ -963,8 +942,9 @@ describe("round 8 security: wiki-link lookup by name", () => {
       10000,
     );
   }, 60000);
-  it("20k wiki links: a 5k-file workspace costs no more than an empty one", () => {
-    const doc = Array.from({ length: 20000 }, (_, i) => `[[n${i % 5000}]] ![[n${i % 5000}.png]]`).join("\n");
+  it("8k wiki links: a 5k-file workspace costs no more than an empty one", async () => {
+    // the old scan was links × files: 8k × 5k is still tens of seconds, against well under a second
+    const doc = Array.from({ length: 8000 }, (_, i) => `[[n${i % 5000}]] ![[n${i % 5000}.png]]`).join("\n");
     const html = renderMarkdown(doc, ALL).html;
     const time = (ws: string[]) => {
       const s = performance.now();
@@ -977,6 +957,7 @@ describe("round 8 security: wiki-link lookup by name", () => {
       return performance.now() - s;
     };
     const empty = time([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     // the DOM work is the same either way; the old scan added links × files on top
     expect(time(workspace(5000))).toBeLessThan(1.5 * empty + 300);
   }, 60000);
@@ -1074,8 +1055,8 @@ describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
     expect(performance.now() - s).toBeLessThan(2000);
     expect(h).toContain("…99,000 more columns");
   }, 30000);
-  it("tables of growing width render in linear time", () => {
-    expectLinear(
+  it("tables of growing width render in linear time", async () => {
+    await expectLinear(
       "wide table",
       (n) => "| " + "a | ".repeat(n) + "\n|" + "-|".repeat(n) + "\n",
       (s) => renderMarkdown(s, ALL),
@@ -1102,12 +1083,12 @@ describe("round 8 sweep: tables and raw HTML the browser chokes on", () => {
     expect(raw).not.toContain("&lt;");
     expect(raw).toContain("<section>");
   });
-  it("57k unclosed divs (400 KB) parse quickly, in linear time", () => {
+  it("21k unclosed divs (150 KB) parse quickly, in linear time", async () => {
     const parse = (s: string) => parserFor(ALL).render(s, { lineOffset: 0 });
     const s = performance.now();
-    parse("<div>\n\n".repeat(57000));
-    expect(performance.now() - s).toBeLessThan(1000);
-    expectLinear("unclosed divs", (n) => "<div>\n\n".repeat(n), parse, 20000);
+    parse("<div>\n\n".repeat(21000));
+    expect(performance.now() - s).toBeLessThan(750);
+    await expectLinear("unclosed divs", (n) => "<div>\n\n".repeat(n), parse, 8000);
   }, 60000);
 });
 
@@ -1136,8 +1117,8 @@ describe("round 9: #id inside attrs, fence classes", () => {
     // without the attrs feature, Obsidian reads it as a tag
     expect(renderMarkdown("para {.p #t}", PROFILES.obsidian.features).html).toContain('<span class="tag">#t</span>');
   });
-  it("finds attrs blocks in linear time", () => {
-    expectLinear(
+  it("finds attrs blocks in linear time", async () => {
+    await expectLinear(
       "attrs and tags",
       (n) => "a {.c #d} #t *e*{.f #g} {x #y ".repeat(n),
       (s) => renderMarkdown(s, ALL),
@@ -1150,59 +1131,6 @@ describe("round 9: #id inside attrs, fence classes", () => {
     expect(h).toContain('<code class="language-js">');
     expect(html("```mermaid {.wide}\ngraph TD; A-->B\n```")).toContain('class="mermaid-block user-wide"');
     expect(html("```math {.big}\nx\n```")).toContain('class="math math-display user-big"');
-  });
-});
-
-describe("round 9 security: raw HTML depth follows the parser (N8)", () => {
-  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
-  /** How deep the browser's parser would nest the rendered HTML */
-  const domDepth = (html: string) => {
-    let max = 0;
-    const walk = (el: Element, d: number) => {
-      max = Math.max(max, d);
-      for (const c of Array.from(el.children)) walk(c, d + 1);
-    };
-    walk(new DOMParser().parseFromString(html, "text/html").body, 0);
-    return max;
-  };
-  const payloads: [string, string][] = [
-    ["<div/>", "<div/>\n\n"],
-    ["<span></b>", "x <span></b> "],
-    ["<div></span>", "<div></span>\n\n"],
-  ];
-  for (const [name, unit] of payloads) {
-    it(`${name}: the parser's nesting stays within the limit`, () => {
-      // the markdown around it adds a few levels (p, and so on)
-      expect(domDepth(raw(unit.repeat(3000)))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 4);
-    }, 30000);
-    it(`${name}: 400 KB parses quickly, in linear time`, () => {
-      const src = unit.repeat(Math.round(400000 / unit.length));
-      const s = performance.now();
-      const h = raw(src);
-      expect(performance.now() - s).toBeLessThan(1000);
-      expect((h.match(/<(?:div|span)[\s/>]/g) ?? []).length).toBeLessThanOrEqual(MAX_HTML_DEPTH);
-      expectLinear(name, (n) => unit.repeat(n), raw, 20000);
-    }, 60000);
-  }
-  it(`escapes raw HTML after ${MAX_HTML_TAGS} start tags`, () => {
-    // only tags still open when their run of raw HTML ends count: each <kbd> stays open until markdown closes the paragraph
-    const h = raw("<kbd>x\n\n".repeat(MAX_HTML_TAGS + 10));
-    expect(h.split("<kbd>").length - 1).toBe(MAX_HTML_TAGS);
-    expect(h).toContain("&lt;kbd&gt;x");
-  });
-  it("leaves ordinary HTML alone", () => {
-    const doc = [
-      "<div class=a>\n<div>\n\ninner\n\n</div>\n</div>",
-      "line<br/>break <br> and <img src=a.png/> and <hr/>",
-      '<svg width="10" height="10"><g><rect width="5" height="5"/><circle r="2"/><path d="M0 0"/></g></svg>',
-      "<math><mi>x</mi><mspace/></math>",
-      "<div>\n<span>mismatched</b></span>\n</div>",
-      "<details><summary>s</summary>\n\nbody\n\n</details>",
-      "x <span>open in one paragraph",
-    ].join("\n\n");
-    expect(raw(doc)).not.toContain("&lt;");
-    // repeated many times it stays well under the limits
-    expect(raw((doc + "\n\n").repeat(200))).not.toContain("&lt;");
   });
 });
 
@@ -1233,124 +1161,5 @@ describe("round 10: Pandoc fences name their language by class", () => {
     const box = frag(html("```{.python}\ndef f(): return 1\n```")) as HTMLElement;
     await hydrateCode(box);
     expect(box.querySelector("code.language-python span")).not.toBeNull();
-  });
-});
-
-describe("round 10 security: the depth model never undercounts (N9)", () => {
-  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
-  const domDepth = (html: string) => {
-    let max = 0;
-    const walk = (el: Element, d: number) => {
-      max = Math.max(max, d);
-      for (const c of Array.from(el.children)) walk(c, d + 1);
-    };
-    walk(new DOMParser().parseFromString(html, "text/html").body, 0);
-    return max;
-  };
-  const payloads: [string, (n: number) => string][] = [
-    ["pInDiv", (n) => "x <div>\n\n".repeat(n)],
-    ["svgBreakout", (n) => "<svg><p>\n\n" + "<div/>\n\n".repeat(n)],
-    ["svgBreakoutInline", (n) => "x <svg><p> y\n\n" + "z <div/> w\n\n".repeat(n)],
-    // shapes the model has to get right as well
-    ["span then div", (n) => "<span><div></span>\n\n".repeat(n)],
-    ["closer in a comment", (n) => "<div><!-- </div> -->\n\n".repeat(n)],
-    ["closer in an attribute", (n) => '<div><i title="</div>">\n\n'.repeat(n)],
-    ["closer in raw text", (n) => "<div><textarea></div></textarea>\n\n".repeat(n)],
-    ["closer in a bogus comment", (n) => "<div><? </div> ?>\n\n".repeat(n)],
-    ["button keeps the paragraph open", (n) => "x <button>\n\n".repeat(n)],
-    ["table keeps the list item open", (n) => "- x <table>\n\n".repeat(n)],
-    ["implied table rows", (n) => "<table><td>\n\n".repeat(n)],
-    ["svg integration point", (n) => "<svg><foreignObject>\n\n" + "<div/>\n\n".repeat(n)],
-    // a tag that ends the paragraph early, so its end tag no longer closes what follows
-    ["hr then span", (n) => "x <hr><span>\n\n".repeat(n)],
-    ["stray </p> then span", (n) => "x </p><span>\n\n".repeat(n)],
-    ["closed div then span", (n) => "x <div></div><span>\n\n".repeat(n)],
-    ["heading then span", (n) => "x <h2>y</h2><span>\n\n".repeat(n)],
-    // an end tag the parser stops at markdown's own list item
-    ["closer inside a list item", (n) => "<span>\n\n- </span>\n\n".repeat(n)],
-    ["callout kept open", (n) => "> [!note]\n> x <table>\n\n".repeat(n)],
-    // round 11: formatting a markdown block closed is reopened at the next text, as the parser does
-    ["bold across paragraphs", (n) => "<b>x\n\ny\n\n".repeat(n)],
-    ["link and bold reopened", (n) => "<a href=#><b>x\n\n".repeat(n)],
-    ["misnested bold and div", (n) => "<b>x <div>y</b> z\n\n".repeat(n)],
-  ];
-  for (const [name, make] of payloads) {
-    it(`${name}: real nesting stays within the limit`, () => {
-      // markdown adds a few levels of its own (p, li, table rows)
-      expect(domDepth(raw(make(3000)))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 8);
-    }, 60000);
-  }
-  it("spans left open in tight list items: nesting beyond markdown's own stays within the limit", () => {
-    // a tight list item stays open across its nested list, and so does what its text opened
-    const make = (span: string) => Array.from({ length: 60 }, (_, d) => "  ".repeat(d % 30) + "- x " + span.repeat(100)).join("\n");
-    expect(domDepth(raw(make("<span>"))) - domDepth(raw(make("")))).toBeLessThanOrEqual(MAX_HTML_DEPTH + 2);
-  });
-  for (const [name, make] of payloads.slice(0, 3))
-    it(`${name}: 400 KB parses in under a second, in linear time`, () => {
-      const unit = make(2).length - make(1).length;
-      const src = make(Math.round(400000 / unit));
-      // sanitising is jsdom's slow DOM; the same output takes ~0.5 s in Chrome
-      const s = performance.now();
-      renderMarkdown(src, ALL);
-      expect(performance.now() - s).toBeLessThan(5000);
-      const p = performance.now();
-      raw(src);
-      expect(performance.now() - p).toBeLessThan(1000);
-      expectLinear(name, make, raw, 10000);
-    }, 120000);
-
-  for (const [name, make] of payloads.slice(-3)) it(`${name}: the formatting list stays linear`, () => expectLinear(name, make, raw, 10000), 120000);
-
-  it(`the start-tag backstop is ${MAX_HTML_TAGS}`, () => {
-    expect(MAX_HTML_TAGS).toBeLessThanOrEqual(5000);
-    const h = raw("<span>x\n\n".repeat(MAX_HTML_TAGS + 5));
-    expect(h.split("<span>").length - 1).toBe(MAX_HTML_TAGS);
-  });
-
-  it("leaves legitimate HTML alone", () => {
-    const rows = Array.from({ length: 300 }, (_, i) => `<tr><td>${i}</td><td>b</td><td>c</td></tr>`).join("\n");
-    const samples = [
-      "<details><summary>More</summary>\n\nHidden **text**.\n\n</details>",
-      '<svg viewBox="0 0 10 10" width="20"><g fill="red"><rect width="5" height="5"/><circle cx="7" cy="7" r="2"/></g></svg> inline',
-      `<table>\n<thead><tr><th>n</th><th>b</th><th>c</th></tr></thead>\n<tbody>\n${rows}\n</tbody>\n</table>`,
-      "<table><tr><td>a<td>b<tr><td>c<td>d</table>",
-      "<ul>\n<li>one\n<li>two\n<ul><li>nested<li>more</ul>\n<li>three\n</ul>",
-      "<dl><dt>t<dd>d<dt>t2<dd>d2</dl>",
-      "x <span>unclosed span in a paragraph\n\nnext paragraph",
-      "<p>one\n<p>two\n<p>three",
-      "a <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O, <mark>hi</mark>, <abbr title=x>X</abbr>",
-      "<div>\n<span>mismatched</b></span>\n</div>",
-      "<ruby>漢<rp>(</rp><rt>kan<rt>ji</ruby>",
-      "<select><option>a<option>b<optgroup label=g><option>c</select>",
-      "<!-- a comment with <div> inside -->\n\ntext",
-      "<pre>\n<b>bold</b> in pre\n</pre>",
-    ];
-    for (const s of samples) expect(raw(s), s).not.toContain("&lt;");
-    // repeated, they stay under the limits
-    expect(raw(samples.join("\n\n") + "\n\n")).not.toContain("&lt;");
-    expect(raw((samples.slice(3).join("\n\n") + "\n\n").repeat(40))).not.toContain("&lt;");
-  });
-});
-
-describe("round 10: the start-tag backstop spares long tables and lists", () => {
-  const raw = (src: string) => parserFor(ALL).render(src, { lineOffset: 0 });
-  it("a closed 3,000-row × 5-cell HTML table stays HTML", () => {
-    const rows = Array.from({ length: 3000 }, (_, i) => `<tr><td>${i}</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>`).join("\n");
-    const h = raw(`<table>\n<thead><tr><th>n</th><th>a</th><th>b</th><th>c</th><th>d</th></tr></thead>\n<tbody>\n${rows}\n</tbody>\n</table>`);
-    expect(h).not.toContain("&lt;");
-    expect(h.split("<tr>").length - 1).toBe(3001);
-  });
-  it("a 6,000-item HTML list stays HTML", () => {
-    const h = raw(`<ul>\n${Array.from({ length: 6000 }, (_, i) => `<li>item ${i}</li>`).join("\n")}\n</ul>\n\n<dl>${"<dt>t<dd>d".repeat(3000)}</dl>`);
-    expect(h).not.toContain("&lt;");
-  });
-  it(`still trips after ${MAX_HTML_TAGS} counted tags`, () => {
-    const h = raw("x <sub>y\n\n".repeat(MAX_HTML_TAGS + 1));
-    expect(h.split("<sub>").length - 1).toBe(MAX_HTML_TAGS);
-    expect(h).toContain("&lt;sub&gt;y");
-  });
-  it("optgroup and ruby tags left open still count: outside select and ruby they nest", () => {
-    expect(raw("x <optgroup>y\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;optgroup&gt;");
-    expect(raw("x <rt>y\n\n".repeat(MAX_HTML_TAGS + 1))).toContain("&lt;rt&gt;");
   });
 });

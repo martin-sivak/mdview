@@ -1340,4 +1340,4 @@ export function capTableColumns(md: MarkdownIt): void {
   });
 }
 
-export { capHtmlDepth, MAX_HTML_DEPTH, MAX_HTML_TAGS } from "./htmlDepth";
+export { capHtmlDepth, MAX_HTML_DEPTH, MAX_HTML_REBUILT, MAX_HTML_TAGS } from "./htmlDepth";

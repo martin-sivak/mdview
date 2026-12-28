@@ -16,6 +16,14 @@ export const MAX_HTML_DEPTH = 128;
  */
 export const MAX_HTML_TAGS = 5000;
 
+/**
+ * Formatting elements the parser may reopen ("reconstruct") across the whole
+ * document before raw HTML shows as text. Each reopened element is a real
+ * element in the page: a hundred left open before a few thousand paragraphs
+ * multiply into millions without the nesting growing at all
+ */
+export const MAX_HTML_REBUILT = 10000;
+
 const words = (s: string) => new Set(s.split(" "));
 const VOID = words("area base basefont bgsound br col embed frame hr image img input keygen link meta param source track wbr");
 const FORMATTING = words("a b big code em font i nobr s small strike strong tt u");
@@ -66,6 +74,10 @@ interface El {
   open: boolean;
   /** the raw-HTML run that opened it, 0 for markdown and the parser's own */
   run: number;
+  /** for the list of active formatting elements: tag name and attributes, as Noah's Ark compares them */
+  key?: string;
+  /** opened by markdown's own markup (free or since released), not by raw HTML or the parser */
+  md?: boolean;
 }
 
 interface Tag {
@@ -118,6 +130,14 @@ class Tokenizer {
     private onText: (text: string) => void,
     private inForeign: () => boolean,
   ) {}
+
+  save() {
+    const { s, attr, tagRaw, markup, tail, rawName } = this;
+    return { s, attr, tagRaw, markup, tail, rawName, tag: { ...this.tag, attrNames: [...this.tag.attrNames] } };
+  }
+  load(saved: ReturnType<Tokenizer["save"]>): void {
+    Object.assign(this, saved);
+  }
 
   feed(src: string, raw: boolean): void {
     let i = 0;
@@ -365,10 +385,17 @@ class Tokenizer {
 class TreeModel {
   readonly stack: El[] = [];
   private afe: (El | null)[] = [];
-  private afeKey = new Map<El, string>();
   counted = 0;
   tags = 0;
+  /** open elements markdown didn't open: raw HTML's, the parser's own, reopened ones */
+  private others = 0;
+  /** elements reopened from the formatting list so far, toward MAX_HTML_REBUILT */
+  private rebuilt = 0;
   over = false;
+  /** reading one raw-HTML token, which is shown as text instead if it trips a limit */
+  inRaw = false;
+  /** a limit tripped inside the raw token being read: stop reading it (it may be huge), it's rolled back */
+  private aborted = false;
   /** the markdown block whose output is being read, for its elements; null for raw HTML and the parser's own */
   owner: El[] | null = null;
   run = 0;
@@ -391,19 +418,25 @@ class TreeModel {
   }
   private push(name: string, foreign = false, raw = false): El {
     const free = !!this.owner && !this.reconstructing;
-    const el: El = { name, foreign, free, open: true, run: raw ? this.run : 0 };
+    const el: El = { name, foreign, free, open: true, run: raw ? this.run : 0, md: free };
+    if (!free) this.others++;
     this.stack.push(el);
-    if (raw && (foreign || !SELF_LIMITING.has(name)) && ++this.pending + this.tags > MAX_HTML_TAGS) this.over = true;
+    if (raw && (foreign || !SELF_LIMITING.has(name)) && ++this.pending + this.tags > MAX_HTML_TAGS) this.trip();
     if (free) this.owner!.push(el);
     else this.counted++;
-    if (this.counted > MAX_HTML_DEPTH) this.over = true;
+    if (this.counted > MAX_HTML_DEPTH) this.trip();
     return el;
+  }
+  private trip(): void {
+    this.over = true;
+    if (this.inRaw) this.aborted = true;
   }
   private removeAt(i: number): void {
     const [el] = this.stack.splice(i, 1);
     if (!el) return;
     el.open = false;
     if (!el.free) this.counted--;
+    if (!el.md) this.others--;
     if (el.run === this.run && el.run && (el.foreign || !SELF_LIMITING.has(el.name))) this.pending--;
     if (!el.foreign && AFE_MARKER.has(el.name)) this.clearAfeToMarker();
   }
@@ -421,7 +454,7 @@ class TreeModel {
         el.free = false;
         this.counted++;
       }
-    if (this.counted > MAX_HTML_DEPTH) this.over = true;
+    if (this.counted > MAX_HTML_DEPTH) this.trip();
   }
 
   private isHtml = (el: El, name: string) => !el.foreign && el.name === name;
@@ -459,7 +492,6 @@ class TreeModel {
     while (this.afe.length) {
       const e = this.afe.pop();
       if (e === null) return;
-      if (e) this.afeKey.delete(e);
     }
   }
   private afeAdd(el: El, key: string): void {
@@ -467,16 +499,15 @@ class TreeModel {
     let same = 0;
     let first = -1;
     for (let i = this.afe.length - 1; i >= 0 && this.afe[i] !== null; i--)
-      if (this.afeKey.get(this.afe[i]!) === key) {
+      if (this.afe[i]!.key === key) {
         same++;
         first = i;
       }
     if (same >= 3) {
-      this.afeKey.delete(this.afe[first]!);
       this.afe.splice(first, 1);
     }
     this.afe.push(el);
-    this.afeKey.set(el, key);
+    el.key = key;
   }
   private afeLast(name: string): number {
     for (let i = this.afe.length - 1; i >= 0 && this.afe[i] !== null; i--) if (this.afe[i]!.name === name) return i;
@@ -488,12 +519,13 @@ class TreeModel {
     const last = this.afe[i];
     if (last === null || last!.open) return;
     while (i > 0 && this.afe[i - 1] !== null && !this.afe[i - 1]!.open) i--;
+    this.rebuilt += this.afe.length - i;
+    if (this.rebuilt > MAX_HTML_REBUILT) this.trip();
     this.reconstructing = true;
     for (; i < this.afe.length; i++) {
       const old = this.afe[i]!;
       const el = this.push(old.name);
-      this.afeKey.set(el, this.afeKey.get(old) ?? old.name);
-      this.afeKey.delete(old);
+      el.key = old.key;
       this.afe[i] = el;
     }
     this.reconstructing = false;
@@ -510,7 +542,6 @@ class TreeModel {
       const fi = this.stack.indexOf(fe);
       if (fi < 0) {
         this.afe.splice(ai, 1);
-        this.afeKey.delete(fe);
         return;
       }
       // in the stack but not in scope: ignored
@@ -525,7 +556,6 @@ class TreeModel {
         this.popTo(fi);
         const k = this.afe.indexOf(fe);
         if (k >= 0) this.afe.splice(k, 1);
-        this.afeKey.delete(fe);
         return;
       }
       const furthest = this.stack[fb]!;
@@ -539,7 +569,6 @@ class TreeModel {
         let k = this.afe.indexOf(node);
         if (inner > 3 && k >= 0) {
           this.afe.splice(k, 1);
-          this.afeKey.delete(node);
           if (k < bookmark) bookmark--;
           k = -1;
         }
@@ -550,34 +579,34 @@ class TreeModel {
         // the clone takes the node's place, and its run
         const clone: El = { name: node.name, foreign: node.foreign, free: false, open: true, run: node.run };
         if (node.free) this.counted++;
+        if (node.md) this.others++;
         node.open = false;
         this.stack[nodeIdx] = clone;
         this.afe[k] = clone;
-        this.afeKey.set(clone, this.afeKey.get(node) ?? node.name);
-        this.afeKey.delete(node);
+        clone.key = node.key;
         if (lastNode === furthest) bookmark = k + 1;
         lastNode = clone;
       }
       // a clone of the formatting element goes inside the furthest block
       const clone: El = { name: fe.name, foreign: false, free: false, open: true, run: 0 };
-      const key = this.afeKey.get(fe) ?? fe.name;
+      const key = fe.key;
       const fk = this.afe.indexOf(fe);
       if (fk >= 0) {
         this.afe.splice(fk, 1);
         if (fk < bookmark) bookmark--;
       }
-      this.afeKey.delete(fe);
       this.afe.splice(Math.min(bookmark, this.afe.length), 0, clone);
-      this.afeKey.set(clone, key);
+      clone.key = key;
       const feAt = this.stack.indexOf(fe);
       fe.open = false;
       this.stack.splice(feAt, 1);
       if (!fe.free) this.counted--;
+      if (fe.md) this.others++;
       if (fe.run && fe.run === this.run) this.pending--;
       const fbAt = this.stack.indexOf(furthest);
       this.stack.splice(fbAt + 1, 0, clone);
       this.counted++;
-      if (this.counted > MAX_HTML_DEPTH) this.over = true;
+      if (this.counted > MAX_HTML_DEPTH) this.trip();
     }
   }
   private stackHasInScope(target: El): boolean {
@@ -629,7 +658,7 @@ class TreeModel {
 
   // ------------------------------------------------------------- tokens
   private text(text: string): void {
-    if (this.over || this.inForeign()) return;
+    if (this.aborted || this.inForeign()) return;
     const mode = this.mode();
     const t = this.top();
     if (
@@ -646,7 +675,7 @@ class TreeModel {
   }
 
   private tag(t: Tag, raw: boolean): void {
-    if (this.over) return;
+    if (this.aborted) return;
     if (t.closing) this.endTag(t.name);
     else this.startTag(t, raw);
   }
@@ -733,7 +762,6 @@ class TreeModel {
         const k = this.afe.indexOf(old);
         if (k >= 0) {
           this.afe.splice(k, 1);
-          this.afeKey.delete(old);
         }
         const s = this.stack.indexOf(old);
         if (s >= 0) this.removeAt(s);
@@ -1014,9 +1042,72 @@ class TreeModel {
     this.pending = 0;
   }
   endRun(): void {
+    // already checked tag by tag, live: tags + pending never passed the limit
     this.tags += this.pending;
     this.pending = 0;
-    if (this.tags > MAX_HTML_TAGS) this.over = true;
+  }
+
+  // ----------------------------------------------------------- rollback
+  /** Before a raw-HTML token: what reading it may change */
+  save() {
+    const { counted, tags, rebuilt, pending, others } = this;
+    return { stack: this.stack.slice(), afe: this.afe.slice(), counted, tags, rebuilt, pending, others, tokenizer: this.tokenizer.save() };
+  }
+  /** The token tripped a limit and is shown as text: the browser never sees it, so neither does the model */
+  load(saved: ReturnType<TreeModel["save"]>): void {
+    this.stack.length = 0;
+    for (const el of saved.stack) {
+      el.open = true;
+      this.stack.push(el);
+    }
+    this.afe = saved.afe;
+    this.counted = saved.counted;
+    this.tags = saved.tags;
+    this.rebuilt = saved.rebuilt;
+    this.pending = saved.pending;
+    this.others = saved.others;
+    this.tokenizer.load(saved.tokenizer);
+    this.aborted = false;
+  }
+
+  /**
+   * Once a limit has tripped, the browser would still reopen what's left in
+   * its formatting list into every later paragraph. Returns end tags that
+   * empty the list's reopenable tail, last first (each `</b>` removes the
+   * newest b entry), read into the model; "" when there's nothing to empty or
+   * the end tags can't (an entry the parser won't let go of, until the list
+   * changes again).
+   */
+  drain(): string {
+    let out = "";
+    for (;;) {
+      const n = this.afe.length;
+      const last = this.afe[n - 1];
+      if (!last || last.open || (n === this.stuckAt && last === this.stuckOn)) return out;
+      for (let i = n - 1; i >= 0; i--) {
+        const e = this.afe[i];
+        if (!e || e.open) break;
+        const end = `</${e.name}>`;
+        out += end;
+        this.tokenizer.feed(end, false);
+      }
+      if (this.afe.length >= n) {
+        this.stuckAt = n;
+        this.stuckOn = last;
+      }
+    }
+  }
+  private stuckAt = -1;
+  private stuckOn: El | null = null;
+
+  /**
+   * Past the limits, with the formatting list empty and only markdown's own
+   * elements open, what follows is markdown's well-formed output and escaped
+   * text: every formatting element it opens it also closes, so nothing can be
+   * reopened again and the model needn't read the rest.
+   */
+  settled(): boolean {
+    return this.over && this.afe.length === 0 && this.others === 0;
   }
 }
 
@@ -1041,13 +1132,24 @@ export function capHtmlDepth(md: MarkdownIt): void {
     const env: Env = rawEnv ?? {};
     const model = new TreeModel();
     const owners: El[][] = [];
+    let out = "";
     const markup = (tok: Token, list: Token[], idx: number): string => {
       const rule = rules[tok.type];
       return rule ? rule(list, idx, options, env, this) : this.renderToken(list, idx, options);
     };
-    const feedMarkup = (tok: Token, html: string) => {
-      if (model.over) return;
-      if (tok.nesting === 1) {
+    /** Output the browser reads as it is: markdown's own markup, and raw HTML shown as text */
+    let settled = false;
+    const put = (html: string, tok?: Token) => {
+      if (settled) {
+        out += html;
+        return;
+      }
+      if (model.over) {
+        out += model.drain();
+        settled = model.settled();
+      }
+      out += html;
+      if (tok?.nesting === 1) {
         const els: El[] = [];
         owners.push(els);
         model.owner = els;
@@ -1055,20 +1157,29 @@ export function capHtmlDepth(md: MarkdownIt): void {
         model.owner = null;
       } else {
         model.tokenizer.feed(html, false);
-        if (tok.nesting === -1) {
+        if (tok?.nesting === -1) {
           const els = owners.pop();
           if (els) model.release(els);
         }
       }
       if (model.over) env.htmlOver = true;
     };
-    const raw = (content: string): boolean => {
-      if (model.over) return false;
-      model.tokenizer.feed(content, true);
-      if (model.over) env.htmlOver = true;
-      return !model.over;
+    /** A raw-HTML token: as HTML while it stays within the limits, else as text (as `shown`) */
+    const raw = (content: string, shown: () => string) => {
+      if (!model.over) {
+        const saved = model.save();
+        model.inRaw = true;
+        model.tokenizer.feed(content, true);
+        model.inRaw = false;
+        if (!model.over) {
+          out += content;
+          return;
+        }
+        model.load(saved);
+        env.htmlOver = true;
+      }
+      put(shown());
     };
-    let out = "";
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i]!;
       if (tok.type === "inline") {
@@ -1076,31 +1187,15 @@ export function capHtmlDepth(md: MarkdownIt): void {
         model.beginRun();
         for (let k = 0; k < children.length; k++) {
           const c = children[k]!;
-          if (c.type === "html_inline") out += raw(c.content) ? c.content : escape(c.content);
-          else {
-            const html = markup(c, children, k);
-            out += html;
-            feedMarkup(c, html);
-          }
+          if (c.type === "html_inline") raw(c.content, () => escape(c.content));
+          else put(markup(c, children, k), c);
         }
-        if (!model.over) {
-          model.endRun();
-          if (model.over) env.htmlOver = true;
-        }
+        model.endRun();
       } else if (tok.type === "html_block") {
         model.beginRun();
-        let ok = raw(tok.content);
-        if (ok) {
-          model.endRun();
-          if (model.over) env.htmlOver = true;
-          ok = !model.over;
-        }
-        out += ok ? tok.content : `<p>${escape(tok.content.trimEnd())}</p>\n`;
-      } else {
-        const html = markup(tok, tokens, i);
-        out += html;
-        feedMarkup(tok, html);
-      }
+        raw(tok.content, () => `<p>${escape(tok.content.trimEnd())}</p>\n`);
+        model.endRun();
+      } else put(markup(tok, tokens, i), tok);
     }
     return out;
   };
