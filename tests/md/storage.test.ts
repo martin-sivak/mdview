@@ -10,6 +10,7 @@ vi.mock("idb-keyval", () => {
     throw e;
   };
   return {
+    createStore: () => ({}),
     get: async (k: string) => (db.fail ? blocked() : db.store.get(k)),
     getMany: async (ks: string[]) => (db.fail ? blocked() : ks.map((k) => db.store.get(k))),
     set: async (k: string, v: unknown) => (db.fail ? blocked() : void db.store.set(k, v)),

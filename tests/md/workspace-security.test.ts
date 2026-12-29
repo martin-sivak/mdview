@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 const idb = vi.hoisted(() => ({ get: (async () => undefined) as () => Promise<unknown> }));
 vi.mock("idb-keyval", () => ({
+  createStore: () => ({}),
   get: async () => undefined,
   getMany: async (keys: string[]) => [await idb.get(), undefined].slice(0, keys.length),
   set: async () => {},

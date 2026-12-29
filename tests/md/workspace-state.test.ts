@@ -3,6 +3,7 @@
 // copies and zip export. The tests share the module-level workspace and run in order.
 import { describe, expect, it, vi } from "vitest";
 vi.mock("idb-keyval", () => ({
+  createStore: () => ({}),
   get: async () => undefined,
   getMany: async (k: string[]) => k.map(() => undefined),
   set: async () => {},

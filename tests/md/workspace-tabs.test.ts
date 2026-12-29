@@ -20,6 +20,7 @@ const gate = <T>(fn: () => Promise<T>) => {
   return db.dead ? new Promise<T>(() => {}) : fn();
 };
 vi.mock("idb-keyval", () => ({
+  createStore: () => ({}),
   get: (k: string) => gate(async () => structuredClone(db.store.get(k))),
   getMany: (ks: string[]) =>
     gate(async () => {
@@ -56,6 +57,7 @@ const md = (path: string, text: string) => ({ path, kind: "md" as const, text, s
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   delete (navigator as { locks?: unknown }).locks; // set by a test that runs with Web Locks
   db.store.clear();
   db.dropWrites = false;
@@ -65,6 +67,7 @@ afterEach(() => {
   db.dead = false;
   db.syncThrow = false;
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe("two tabs", () => {
@@ -767,6 +770,88 @@ describe("close and undo survive the tab going away (round 10)", () => {
     expect(stored()).toBeUndefined(); // and the record itself is deleted
     expect(localStorage.getItem("mdview.closed.v1")).toBeNull();
     expect((await newTab()).files.value.size).toBe(0);
+  });
+  it("the same when localStorage refuses every write (full or blocked): the tombstone goes to IndexedDB", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await savedWorkspace();
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation((k: string) => {
+      if (k.startsWith("mdview.")) throw new DOMException("full", "QuotaExceededError");
+    });
+    db.hold = true;
+    a.updateText("README.md", "secret v2");
+    await vi.advanceTimersByTimeAsync(450);
+    expect(db.held.length).toBe(1);
+    void a.closeWorkspace();
+    // until that write lands a reload could undo the close: leaving asks first
+    const leave = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(leave()).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(db.store.has("mdview.workspace.v1.closed")).toBe(true); // issued at once, not after the lock
+    expect(leave()).toBe(false);
+    db.held.shift()!();
+    db.dead = true;
+    db.hold = false;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stored()!.files.map((f) => f.text)).toContain("secret v2");
+    db.dead = false;
+    withLocks();
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+    expect(stored()).toBeUndefined();
+    expect(db.store.has("mdview.workspace.v1.closed")).toBe(false);
+    // and with the close completing normally, its IndexedDB tombstone is cleaned up
+    await b.addFiles([md("x.md", "x")], { replace: true });
+    await settle();
+    await b.closeWorkspace();
+    await settle();
+    expect(db.store.has("mdview.workspace.v1.closed")).toBe(false);
+    refuse.mockRestore();
+  });
+  it("with only localStorage full, the tombstone goes to sessionStorage (it survives the reload)", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await savedWorkspace();
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (this === localStorage && k.startsWith("mdview.")) throw new DOMException("full", "QuotaExceededError");
+      setItem.call(this, k, v);
+    });
+    void a.closeWorkspace();
+    db.dead = true; // gone before the delete
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    expect(db.store.has("mdview.workspace.v1.closed")).toBe(false);
+    vi.restoreAllMocks();
+    expect(sessionStorage.getItem("mdview.closed.v1")).not.toBeNull();
+    withLocks();
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+    expect(stored()).toBeUndefined();
+    expect(sessionStorage.getItem("mdview.closed.v1")).toBeNull();
+  });
+  it("with localStorage refusing, another tab's newer save of the same workspace still survives", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await savedWorkspace();
+    const b = await newTab();
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation((k: string) => {
+      if (k.startsWith("mdview.")) throw new DOMException("full", "QuotaExceededError");
+    });
+    void a.closeWorkspace(); // its tombstone goes into IndexedDB at once...
+    db.dead = true; // ...and A is gone before its delete runs
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    expect(db.store.has("mdview.workspace.v1.closed")).toBe(true);
+    withLocks();
+    b.updateText("README.md", "B kept working");
+    await settle();
+    expect((await newTab()).files.value.get("README.md")!.text).toBe("B kept working");
+    refuse.mockRestore();
   });
   it("closed while the first big save was writing, then reloaded: empty, and no 'not saved completely' notice", async () => {
     vi.useFakeTimers();

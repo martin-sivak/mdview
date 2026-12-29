@@ -75,6 +75,15 @@ const IDB_REV = "mdview.workspace.v1.rev";
  * so navigating never makes other tabs stale.
  */
 const IDB_CUR = "mdview.workspace.v1.current";
+/**
+ * Tombstones (see CLOSED_KEY) when localStorage would not take them. In a
+ * database of their own: in the workspace's store the write queued behind the
+ * big put it guards against, and was dropped with the page before it ran.
+ * Opened by restore() (which reads it), so a close writes it at once.
+ */
+const IDB_CLOSED = "mdview.workspace.v1.closed";
+let closedStore: kv.UseStore | undefined;
+const closedDb = () => (closedStore ??= kv.createStore("mdview-closed", "keyval"));
 /** Synchronous last-moment copy of unsaved edits (see writeBackup) */
 const BACKUP_KEY = "mdview.unsaved.v1";
 const BACKUP_MAX = 2_000_000;
@@ -350,18 +359,60 @@ interface Tombstone {
   /** which close wrote it, so it is removed by that close only */
   key: string;
 }
-function readTombstones(): Tombstone[] {
+function parseTombstones(raw: string | null | undefined): Tombstone[] {
   try {
-    const v = JSON.parse(lsGet(CLOSED_KEY) ?? "[]") as unknown;
+    const v = JSON.parse(raw ?? "[]") as unknown;
     return Array.isArray(v) ? (v as Tombstone[]).filter((t) => t && Array.isArray(t.ids) && typeof t.rev === "number") : [];
   } catch {
     return [];
   }
 }
-function writeTombstones(list: Tombstone[]) {
-  if (list.length) lsSet(CLOSED_KEY, JSON.stringify(list));
-  else lsRemove(CLOSED_KEY);
+/** sessionStorage, the second synchronous place (its own quota: it has room when localStorage is full; it survives a reload, not a closed tab) */
+function session(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
 }
+function readTombstones(): Tombstone[] {
+  let inSession: string | null = null;
+  try {
+    inSession = session()?.getItem(CLOSED_KEY) ?? null;
+  } catch {
+    /* blocked */
+  }
+  const all = [...parseTombstones(lsGet(CLOSED_KEY)), ...parseTombstones(inSession)];
+  return all.filter((t, i) => all.findIndex((u) => u.key === t.key) === i);
+}
+/** False when neither localStorage nor sessionStorage took them (full or blocked) */
+function writeTombstones(list: Tombstone[]): boolean {
+  const ss = session();
+  if (!list.length) {
+    lsRemove(CLOSED_KEY);
+    try {
+      ss?.removeItem(CLOSED_KEY);
+    } catch {
+      /* blocked */
+    }
+    return true;
+  }
+  const json = JSON.stringify(list);
+  if (lsSet(CLOSED_KEY, json)) return true;
+  try {
+    if (ss) {
+      ss.setItem(CLOSED_KEY, json);
+      return true;
+    }
+  } catch {
+    /* full or blocked too */
+  }
+  return false;
+}
+/** This tab put tombstones in IndexedDB (localStorage refused them): removed once its closes are done */
+let idbTombstones = false;
+/** IndexedDB tombstones not yet landed: a reload now could bring the closed workspace back */
+let closeUnsure = 0;
 /** Whether a stored record (with the revision record written with it) belongs to a closed workspace */
 function isClosed(list: Tombstone[], id: string | undefined, meta: RevMeta | undefined): boolean {
   const rev = meta?.rev ?? 0;
@@ -373,7 +424,20 @@ async function closeAll() {
   closes++;
   // before anything can go wrong or the tab can go away: this workspace is closed
   const tomb: Tombstone | null = staleTab.value ? null : { ids: [...new Set([wsId, storedWsId])], rev: knownRev, tab: TAB, key: newWsId() };
-  if (tomb) writeTombstones([...readTombstones(), tomb]);
+  if (tomb) {
+    const list = [...readTombstones(), tomb];
+    // full localStorage: this tab's unload backup belongs to the closed workspace anyway, and makes room
+    if (!writeTombstones(list) && (clearBackup(), !writeTombstones(list))) {
+      // Still refused: into IndexedDB, issued now rather than after the lock.
+      // That takes a few milliseconds, and a reload in them drops it (and the
+      // delete): until it lands, leaving the page asks first (beforeunload).
+      idbTombstones = true;
+      closeUnsure++;
+      void idbSet(IDB_CLOSED, list, closedDb())
+        .catch(() => {})
+        .finally(() => closeUnsure--);
+    }
+  }
   dropUndo();
   structure.value++;
   cancelSave();
@@ -402,7 +466,15 @@ async function closeAll() {
     announce(rev);
   })
     // done (deleted, or another tab's newer workspace is there): the tombstone has done its work
-    .then(() => tomb && writeTombstones(readTombstones().filter((t) => t.key !== tomb.key)))
+    .then(async () => {
+      if (!tomb) return;
+      const rest = readTombstones().filter((t) => t.key !== tomb.key);
+      writeTombstones(rest);
+      if (idbTombstones && rest.length === 0) {
+        idbTombstones = false;
+        await idbDel(IDB_CLOSED, closedDb());
+      }
+    })
     // storage failed: the tombstone stays, and the next restore deletes the record
     .catch(() => {});
 }
@@ -911,6 +983,8 @@ async function saveNow(onIssued?: () => void) {
     });
     storageError.value = "";
   } catch (e) {
+    // failing for a workspace closed since: nothing to report
+    if (closes !== closesAtStart) return;
     storageError.value = storageBlocked
       ? BLOCKED_MESSAGE
       : /quota/i.test(String(e))
@@ -935,7 +1009,9 @@ async function doRestore() {
     // between the two reads, so its marker is not mistaken for a lost write.
     const [data, meta, lastShown, marker] = await withLock(async () => {
       let [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
-      const tombs = readTombstones();
+      // (its own database: a failure there must not cost the workspace)
+      const inIdb = (await idbGet(IDB_CLOSED, closedDb()).catch(() => undefined)) as Tombstone[] | undefined;
+      const tombs = [...readTombstones(), ...(Array.isArray(inIdb) ? inIdb : [])];
       if (tombs.length) {
         // a closed workspace whose delete never ran (the tab went away first): finish it
         if (d && isClosed(tombs, d.id, m)) {
@@ -946,6 +1022,7 @@ async function doRestore() {
         if (closedMarker(tombs)) lsRemove(SAVING_KEY);
         // their records are gone (or are another tab's newer save): nothing left to guard
         writeTombstones([]);
+        if (inIdb !== undefined) await idbDel(IDB_CLOSED, closedDb()).catch(() => {});
       }
       let mk: { rev?: number } | null = null;
       try {
@@ -1143,8 +1220,8 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushSave);
   window.addEventListener("beforeunload", (e) => {
     flushSave();
-    // an undone close still being written: ask before the workspace is lost again
-    if (undoSaving) {
+    // an undone close still being written, or a close not yet certain: ask before it is undone by the reload
+    if (undoSaving || closeUnsure > 0) {
       e.preventDefault();
       e.returnValue = "";
     }
