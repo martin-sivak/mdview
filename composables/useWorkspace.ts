@@ -1,6 +1,6 @@
 // The open files, the current document, and their persistence in IndexedDB.
 import { computed, reactive, ref, shallowRef, triggerRef, watch } from "vue";
-import { get as idbGet, getMany as idbGetMany, set as idbSet, setMany as idbSetMany, del as idbDel } from "idb-keyval";
+import * as kv from "idb-keyval";
 import { zipSync, strToU8 } from "fflate";
 import { basename, clashKey, docHash, extname, isImage, isMarkdown, join, mimeOf, normalize } from "../utils/md/paths";
 import {
@@ -23,6 +23,27 @@ import { sanitizeSvg } from "../utils/md/render";
 import { hasLocalStorage, lsGet, lsRemove, lsSet } from "../utils/md/storage";
 import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../utils/md/backup";
 import { displayText } from "../utils/md/remote";
+
+/**
+ * idb-keyval calls that always fail as a rejected promise. Where reading
+ * window.indexedDB itself throws (a sandboxed or opaque origin) they threw
+ * synchronously, past every .catch(): an undo lost the workspace it was
+ * restoring, and a restore its error message.
+ */
+const safe =
+  <A extends unknown[], R>(fn: (...a: A) => Promise<R>) =>
+  (...a: A): Promise<R> => {
+    try {
+      return fn(...a);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  };
+const idbGet = safe(kv.get);
+const idbGetMany = safe(kv.getMany);
+const idbSet = safe(kv.set);
+const idbSetMany = safe(kv.setMany);
+const idbDel = safe(kv.del);
 
 const files = shallowRef(new Map<string, WsFile>());
 const current = ref<string | null>(null);
@@ -308,9 +329,51 @@ function updateText(path: string, text: string) {
   scheduleSave();
 }
 
+/**
+ * Closed workspaces whose stored copy may still be on disk, in localStorage
+ * (written synchronously, so it holds even if the tab goes away at once).
+ * Closing waits for any save already running (it holds the storage lock), and
+ * a reload or tab close in that time used to let the save's write land and the
+ * delete never start: the closed workspace came back. restore() treats a
+ * record of a closed workspace as deleted (and deletes it), and ignores the
+ * saving marker of its unfinished write. Another tab's later save of the same
+ * workspace survives: only a record no newer than the close, or written by
+ * the closing tab itself, is a closed one.
+ */
+const CLOSED_KEY = "mdview.closed.v1";
+interface Tombstone {
+  /** the closed workspace's ids: in memory and as stored (they differ while a replace is being saved) */
+  ids: string[];
+  /** the revision the closing tab knew: a record up to it was the closed workspace */
+  rev: number;
+  tab: string;
+  /** which close wrote it, so it is removed by that close only */
+  key: string;
+}
+function readTombstones(): Tombstone[] {
+  try {
+    const v = JSON.parse(lsGet(CLOSED_KEY) ?? "[]") as unknown;
+    return Array.isArray(v) ? (v as Tombstone[]).filter((t) => t && Array.isArray(t.ids) && typeof t.rev === "number") : [];
+  } catch {
+    return [];
+  }
+}
+function writeTombstones(list: Tombstone[]) {
+  if (list.length) lsSet(CLOSED_KEY, JSON.stringify(list));
+  else lsRemove(CLOSED_KEY);
+}
+/** Whether a stored record (with the revision record written with it) belongs to a closed workspace */
+function isClosed(list: Tombstone[], id: string | undefined, meta: RevMeta | undefined): boolean {
+  const rev = meta?.rev ?? 0;
+  return list.some((t) => t.ids.includes(id ?? "") && (rev <= t.rev || meta?.tab === t.tab));
+}
+
 async function closeAll() {
   generation++;
   closes++;
+  // before anything can go wrong or the tab can go away: this workspace is closed
+  const tomb: Tombstone | null = staleTab.value ? null : { ids: [...new Set([wsId, storedWsId])], rev: knownRev, tab: TAB, key: newWsId() };
+  if (tomb) writeTombstones([...readTombstones(), tomb]);
   dropUndo();
   structure.value++;
   cancelSave();
@@ -334,8 +397,24 @@ async function closeAll() {
     knownRev = rev;
     // nothing stored now: files opened next have no stored base either
     storedWsId = wsId;
+    // a write of the closed workspace that never finished is nothing to report
+    if (closedMarker(tomb ? [tomb] : [])) lsRemove(SAVING_KEY);
     announce(rev);
-  }).catch(() => {});
+  })
+    // done (deleted, or another tab's newer workspace is there): the tombstone has done its work
+    .then(() => tomb && writeTombstones(readTombstones().filter((t) => t.key !== tomb.key)))
+    // storage failed: the tombstone stays, and the next restore deletes the record
+    .catch(() => {});
+}
+
+/** The saving marker, if it is that of a write of a closed workspace */
+function closedMarker(list: Tombstone[]): boolean {
+  try {
+    const mk = JSON.parse(lsGet(SAVING_KEY) ?? "null") as { id?: string } | null;
+    return !!mk && list.some((t) => t.ids.includes(mk.id ?? ""));
+  } catch {
+    return false;
+  }
 }
 
 /** Bumped by every close: a save that was already running for the closed workspace must not write it back */
@@ -399,25 +478,34 @@ async function undoClose(): Promise<boolean> {
     return false;
   }
   dropUndo();
-  // Another tab wrote since: its workspace is newer. This tab's own writes
-  // after the close (the empty record saved once nothing is shown) do not
-  // count: they raised knownRev, or are this tab's even while still landing.
-  const meta = (await idbGet(IDB_REV).catch(() => undefined)) as RevMeta | undefined;
-  if ((meta?.rev ?? 0) > knownRev && meta?.tab !== TAB) {
-    markStale();
-    return false;
+  // Nothing is read from storage first: the workspace is back in memory and its
+  // save starts at once. Another tab that wrote since has made this one stale
+  // (its announcement) or does so in the save's own revision check, under the
+  // lock, which then writes nothing over it.
+  undoSaving = true;
+  try {
+    // through the ordinary open path: display copies (image URLs) are made again
+    const res = await addFiles(snap.files, { replace: true, confirmed: true, label: snap.label, baseUrl: snap.baseUrl, open: snap.current ?? undefined });
+    if (!res) return false;
+    cleanTexts.clear();
+    for (const [p, t] of snap.clean) if (files.value.has(p)) cleanTexts.set(p, t);
+    // a document restored without any record of its original stays as it was (edited)
+    triggerRef(files);
+    // saved now, not after the debounce (addFiles usually started it already)
+    if (saveTimer !== undefined || maxTimer !== undefined) runSave();
+    await lastSave;
+  } finally {
+    // Until here a reload would lose the workspace again: beforeunload asks
+    // first (see the listener below). That is the remaining window: from the
+    // click until the write lands, and only where the browser shows the prompt.
+    undoSaving = false;
   }
-  // something happened while that was read
-  if (generation !== snap.gen || staleTab.value) return false;
-  // through the ordinary open path: display copies (image URLs) are made again and the save follows as usual
-  const res = await addFiles(snap.files, { replace: true, confirmed: true, label: snap.label, baseUrl: snap.baseUrl, open: snap.current ?? undefined });
-  if (!res) return false;
-  cleanTexts.clear();
-  for (const [p, t] of snap.clean) if (files.value.has(p)) cleanTexts.set(p, t);
-  // a document restored without any record of its original stays as it was (edited)
-  triggerRef(files);
+  // back in memory even if the save then found a newer workspace of another
+  // tab's (nothing was written over it; this tab says it is out of date)
   return true;
 }
+/** An undo's save has not landed yet: leaving the page now would lose the workspace */
+let undoSaving = false;
 
 // ------------------------------------------------------------ reading input --
 
@@ -765,7 +853,14 @@ function clearBackup() {
   lsRemove(BACKUP_KEY);
 }
 
-async function save(onIssued?: () => void) {
+/** The save started last (undoClose waits for it) */
+let lastSave: Promise<void> = Promise.resolve();
+function save(onIssued?: () => void): Promise<void> {
+  lastSave = saveNow(onIssued);
+  return lastSave;
+}
+
+async function saveNow(onIssued?: () => void) {
   if (staleTab.value) return;
   const record: StoredWorkspace = {
     files: [...files.value.values()],
@@ -796,7 +891,7 @@ async function save(onIssued?: () => void) {
       if ((meta?.rev ?? 0) > knownRev) return markStale();
       const rev = Math.max(meta?.rev ?? 0, knownRev) + 1;
       // a big write can take seconds; closing the tab meanwhile (or a full disk) loses it without a trace
-      lsSet(SAVING_KEY, JSON.stringify({ rev, tab: TAB }));
+      lsSet(SAVING_KEY, JSON.stringify({ rev, tab: TAB, id: record.id }));
       const put = idbSetMany([
         [IDB_KEY, { ...record, rev }],
         [IDB_REV, { rev, tab: TAB } satisfies RevMeta],
@@ -839,7 +934,19 @@ async function doRestore() {
     // in another tab finishes first, and none can start (and set its marker)
     // between the two reads, so its marker is not mistaken for a lost write.
     const [data, meta, lastShown, marker] = await withLock(async () => {
-      const [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
+      let [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
+      const tombs = readTombstones();
+      if (tombs.length) {
+        // a closed workspace whose delete never ran (the tab went away first): finish it
+        if (d && isClosed(tombs, d.id, m)) {
+          await idbDel(IDB_KEY);
+          d = undefined;
+          c = undefined;
+        }
+        if (closedMarker(tombs)) lsRemove(SAVING_KEY);
+        // their records are gone (or are another tab's newer save): nothing left to guard
+        writeTombstones([]);
+      }
       let mk: { rev?: number } | null = null;
       try {
         mk = JSON.parse(lsGet(SAVING_KEY) ?? "null") as { rev?: number } | null;
@@ -1034,7 +1141,14 @@ if (typeof window !== "undefined") {
   });
   // typing saves 400 ms later; closing or hiding the tab in that window must not lose it
   window.addEventListener("pagehide", flushSave);
-  window.addEventListener("beforeunload", flushSave);
+  window.addEventListener("beforeunload", (e) => {
+    flushSave();
+    // an undone close still being written: ask before the workspace is lost again
+    if (undoSaving) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushSave();
   });

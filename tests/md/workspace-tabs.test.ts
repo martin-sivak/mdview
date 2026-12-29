@@ -4,23 +4,39 @@
 // the save debounce has a ceiling, and case-only name clashes are kept apart.
 // Each "tab" is a fresh import of the composable over the same mocked IndexedDB.
 import { afterEach, describe, expect, it, vi } from "vitest";
-const db = vi.hoisted(() => ({ store: new Map<string, unknown>(), dropWrites: false, hold: false, held: [] as (() => void)[], failRead: false }));
+const db = vi.hoisted(() => ({
+  store: new Map<string, unknown>(),
+  dropWrites: false,
+  hold: false,
+  held: [] as (() => void)[],
+  failRead: false,
+  // the tab is gone: nothing it asks of IndexedDB happens any more
+  dead: false,
+  // reading window.indexedDB throws (sandboxed or opaque origin): every call throws synchronously
+  syncThrow: false,
+}));
+const gate = <T>(fn: () => Promise<T>) => {
+  if (db.syncThrow) throw new DOMException("The operation is insecure.", "SecurityError");
+  return db.dead ? new Promise<T>(() => {}) : fn();
+};
 vi.mock("idb-keyval", () => ({
-  get: async (k: string) => structuredClone(db.store.get(k)),
-  getMany: async (ks: string[]) => {
-    if (db.failRead) throw Object.assign(new Error("Failed to read large IndexedDB value"), { name: "UnknownError" });
-    return ks.map((k) => structuredClone(db.store.get(k)));
-  },
-  set: async (k: string, v: unknown) => void (db.dropWrites || db.store.set(k, v)),
+  get: (k: string) => gate(async () => structuredClone(db.store.get(k))),
+  getMany: (ks: string[]) =>
+    gate(async () => {
+      if (db.failRead) throw Object.assign(new Error("Failed to read large IndexedDB value"), { name: "UnknownError" });
+      return ks.map((k) => structuredClone(db.store.get(k)));
+    }),
+  set: (k: string, v: unknown) => gate(async () => void (db.dropWrites || db.store.set(k, v))),
   // a write the browser drops at unload never completes
-  setMany: (es: [string, unknown][]) => {
-    if (db.dropWrites) return new Promise(() => {});
-    const write = () => es.forEach(([k, v]) => db.store.set(k, v));
-    // a slow write: lands when the test releases it
-    if (db.hold) return new Promise<void>((res) => db.held.push(() => (write(), res())));
-    return Promise.resolve(write());
-  },
-  del: async (k: string) => void db.store.delete(k),
+  setMany: (es: [string, unknown][]) =>
+    gate(() => {
+      if (db.dropWrites) return new Promise(() => {});
+      const write = () => es.forEach(([k, v]) => db.store.set(k, v));
+      // a slow write: lands when the test releases it
+      if (db.hold) return new Promise<void>((res) => db.held.push(() => (write(), res())));
+      return Promise.resolve(write());
+    }),
+  del: (k: string) => gate(async () => void db.store.delete(k)),
 }));
 (URL as unknown as { createObjectURL: () => string }).createObjectURL = () => "blob:t";
 (URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL = () => {};
@@ -46,6 +62,8 @@ afterEach(() => {
   db.hold = false;
   db.held = [];
   db.failRead = false;
+  db.dead = false;
+  db.syncThrow = false;
   localStorage.clear();
 });
 
@@ -655,7 +673,7 @@ describe("close with undo", () => {
     a.updateText("x.md", "nothing to edit"); // no-op on an empty workspace
     expect(a.canUndoClose.value).toBe(true);
   });
-  it("close in tab A while tab B is open: B goes stale; after another tab wrote, A's undo is refused", async () => {
+  it("close in tab A while tab B is open: B goes stale; after another tab wrote, A's undo never writes over it", async () => {
     vi.useFakeTimers();
     await opened(false);
     const a = await newTab(); // A and B both show the workspace
@@ -671,8 +689,13 @@ describe("close with undo", () => {
     const c = await newTab();
     await c.addFiles([md("other.md", "other")], { replace: true });
     await settle();
-    expect(await a.undoClose()).toBe(false);
+    // Without the other tab's announcement (none in this harness) the undo's own
+    // save finds the newer revision under the lock: it writes nothing and the
+    // tab goes stale. (With it, the tab is stale first and undo is refused outright.)
+    await a.undoClose();
+    await settle();
     expect(a.staleTab.value).toBe(true);
+    expect(await a.undoClose()).toBe(false);
     const stored = db.store.get("mdview.workspace.v1") as { files: { path: string }[] };
     expect(stored.files.map((f) => f.path)).toEqual(["other.md"]);
   });
@@ -703,5 +726,153 @@ describe("close with undo", () => {
     expect(written).toEqual([]);
     expect(storedCount()).toBe(0);
     expect(b.staleTab.value).toBe(false);
+  });
+});
+
+describe("close and undo survive the tab going away (round 10)", () => {
+  // as in Chrome: one lock holder at a time, so a close waits for the save that is writing
+  function withLocks() {
+    let tail: Promise<unknown> = Promise.resolve();
+    const locks = { request: (_n: string, fn: () => Promise<unknown>) => (tail = tail.then(fn, fn)) };
+    Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+  }
+  const stored = () => db.store.get("mdview.workspace.v1") as { files: { path: string; text?: string }[] } | undefined;
+  async function savedWorkspace() {
+    const a = await newTab();
+    await a.addFiles([md("README.md", "secret v1"), md("b.md", "b")], { replace: true, label: "private" });
+    await settle();
+    return a;
+  }
+
+  it("a save in flight that commits after the close, then the tab goes away: the workspace does not come back", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await savedWorkspace();
+    db.hold = true;
+    a.updateText("README.md", "secret v2");
+    await vi.advanceTimersByTimeAsync(450); // the save has issued its put and holds the lock
+    expect(db.held.length).toBe(1);
+    void a.closeWorkspace(); // waits for the lock: the delete is not issued yet
+    await vi.advanceTimersByTimeAsync(0);
+    db.held.shift()!(); // the issued put commits...
+    db.dead = true; // ...and the tab is gone before the close's delete runs
+    db.hold = false;
+    await vi.advanceTimersByTimeAsync(0); // (what the closing tab still tries goes nowhere)
+    expect(stored()!.files.map((f) => f.text)).toContain("secret v2");
+    db.dead = false;
+    withLocks(); // the old tab's locks went with it
+    const b = await newTab(); // the reload
+    expect(b.files.value.size).toBe(0);
+    expect(b.storageError.value).toBe("");
+    expect(stored()).toBeUndefined(); // and the record itself is deleted
+    expect(localStorage.getItem("mdview.closed.v1")).toBeNull();
+    expect((await newTab()).files.value.size).toBe(0);
+  });
+  it("closed while the first big save was writing, then reloaded: empty, and no 'not saved completely' notice", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await newTab();
+    db.hold = true;
+    await a.addFiles([md("huge.md", "x".repeat(10000))], { replace: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStorage.getItem("mdview.saving.v1")).not.toBeNull();
+    void a.closeWorkspace();
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = true; // the write never lands
+    db.held = [];
+    db.hold = false;
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    withLocks();
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+    expect(b.storageError.value).toBe("");
+    expect(localStorage.getItem("mdview.saving.v1")).toBeNull();
+  });
+  it("the same with an older complete save underneath: that one is not reopened either", async () => {
+    vi.useFakeTimers();
+    withLocks();
+    const a = await savedWorkspace();
+    db.hold = true;
+    a.updateText("README.md", "secret v2");
+    await vi.advanceTimersByTimeAsync(450);
+    void a.closeWorkspace();
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = true; // neither the put nor the delete happens
+    db.held = [];
+    db.hold = false;
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    expect(stored()!.files.map((f) => f.text)).toContain("secret v1");
+    withLocks();
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+    expect(b.storageError.value).toBe("");
+  });
+  it("a newer save by another tab of the same workspace is not taken for the closed one", async () => {
+    vi.useFakeTimers();
+    const a = await savedWorkspace();
+    const b = await newTab(); // B has the same workspace (same id)
+    // A starts closing, but is gone before its delete (only the tombstone was written)
+    db.dead = true;
+    void a.closeWorkspace();
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    // B saves an edit: a newer revision, by another tab
+    b.updateText("README.md", "B kept working");
+    await settle();
+    const c = await newTab();
+    expect(c.files.value.get("README.md")!.text).toBe("B kept working");
+  });
+  it("undo, then an immediate reload: the workspace is there (the save starts with no debounce)", async () => {
+    vi.useFakeTimers();
+    const a = await savedWorkspace();
+    a.updateText("b.md", "b edited");
+    await settle();
+    await a.closeWorkspace();
+    await settle(2000);
+    void a.undoClose();
+    await vi.advanceTimersByTimeAsync(0); // microtasks only: no timer has run
+    db.dead = true; // reloaded right away
+    await vi.advanceTimersByTimeAsync(0);
+    db.dead = false;
+    const b = await newTab();
+    expect(b.files.value.get("README.md")!.text).toBe("secret v1");
+    expect(b.files.value.get("b.md")!.text).toBe("b edited");
+    expect(b.files.value.get("b.md")!.dirty).toBe(true);
+  });
+  it("while an undo's save is still writing, leaving the page asks first", async () => {
+    vi.useFakeTimers();
+    const a = await savedWorkspace();
+    await a.closeWorkspace();
+    await settle(2000);
+    const leave = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    db.hold = true;
+    const undo = a.undoClose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(db.held.length).toBe(1);
+    expect(leave()).toBe(true);
+    db.held.shift()!();
+    db.hold = false;
+    expect(await undo).toBe(true);
+    expect(leave()).toBe(false);
+  });
+  it("with IndexedDB unusable (window.indexedDB throws), close and undo still work in memory", async () => {
+    vi.useFakeTimers();
+    db.syncThrow = true;
+    const a = await newTab(); // the restore fails quietly instead of throwing
+    await a.addFiles([md("README.md", "in memory only"), md("b.md", "b")], { replace: true });
+    await settle();
+    a.updateText("b.md", "b edited");
+    expect(await a.closeWorkspace()).toBe(true);
+    expect(a.canUndoClose.value).toBe(true);
+    expect(await a.undoClose()).toBe(true);
+    expect(a.files.value.get("README.md")!.text).toBe("in memory only");
+    expect(a.files.value.get("b.md")!.dirty).toBe(true);
   });
 });
