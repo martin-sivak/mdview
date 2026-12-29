@@ -26,7 +26,7 @@ const dragging = ref(false);
 const dropZone = ref<"replace" | "add">("replace");
 // the storage notice can be dismissed; a different message shows again
 const dismissedStorage = ref("");
-const toasts = ref<{ id: number; text: string }[]>([]);
+const toasts = ref<{ id: number; text: string; key?: string }[]>([]);
 const headings = ref<Heading[]>([]);
 const words = ref(0);
 const docTitle = ref("");
@@ -90,9 +90,11 @@ watch(
 );
 
 let toastId = 0;
-function toast(text: string, ms = 3200) {
+/** A toast with a key replaces any older toast of that key ("Workspace restored" twice) */
+function toast(text: string, ms = 3200, key?: string) {
   const id = ++toastId;
-  toasts.value.push({ id, text });
+  if (key) toasts.value = toasts.value.filter((t) => t.key !== key);
+  toasts.value.push({ id, text, key });
   setTimeout(() => (toasts.value = toasts.value.filter((t) => t.id !== id)), ms);
 }
 
@@ -613,14 +615,21 @@ let undoTimer: ReturnType<typeof setTimeout> | undefined;
 async function closeWorkspace() {
   if (!ws.confirmDiscard("Close the workspace anyway? Your edits will be lost.")) return;
   editing.value = false;
+  // a phone's drawer would otherwise pop back open over the document on Undo
+  treeDrawer.value = false;
   if (!(await ws.closeWorkspace())) return;
+  toasts.value = toasts.value.filter((t) => t.key !== "ws");
   clearTimeout(undoTimer);
   undoTimer = setTimeout(() => ws.dropUndo(), UNDO_MS);
 }
 async function undoClose() {
   clearTimeout(undoTimer);
-  if (await ws.undoClose()) toast("Workspace restored");
-  else toast("This workspace can no longer be restored", 4500);
+  if (await ws.undoClose()) {
+    toast("Workspace restored", 3200, "ws");
+    // the Undo button is gone with its toast: keyboard users continue in the document
+    await nextTick();
+    scroller.value?.focus({ preventScroll: true });
+  } else toast("This workspace can no longer be restored", 4500, "ws");
 }
 
 // -------------------------------------------------------------- keyboard ---
@@ -1011,11 +1020,15 @@ function onSearchPick(path: string, line: number | null, query: string) {
           :class="treeDrawer ? 'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:shadow-xl' : 'max-lg:hidden'"
         >
           <div class="flex h-full flex-col">
-            <div v-if="hasFiles" class="border-line flex items-center gap-1 border-b py-1 pr-1.5 pl-4">
-              <span class="text-muted min-w-0 flex-1 truncate text-[12.5px]" :title="ws.label.value || 'Workspace'">{{ ws.label.value || "Workspace" }}</span>
-              <button type="button" class="btn btn-icon ws-close" aria-label="Close workspace" title="Close workspace" @click="closeWorkspace">
-                <Icon name="x" :size="15" />
-              </button>
+            <!-- the workspace's own menu, on its name (an x here read as "close this drawer" on phones) -->
+            <div v-if="hasFiles" class="border-line border-b px-2 py-1">
+              <UiMenu block :label="`Workspace: ${ws.label.value || 'Workspace'}`">
+                <template #trigger>
+                  <span class="text-muted min-w-0 truncate text-[12.5px]">{{ ws.label.value || "Workspace" }}</span>
+                  <Icon name="chevron" :size="14" class="text-muted flex-none rotate-90" />
+                </template>
+                <button class="menu-item" role="menuitem" @click="closeWorkspace"><Icon name="x" />Close workspace</button>
+              </UiMenu>
             </div>
             <FileTree
               class="min-h-0 flex-1"

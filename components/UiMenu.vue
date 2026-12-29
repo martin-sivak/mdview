@@ -3,7 +3,8 @@
 // Escape or choosing an item.
 import { onBeforeUnmount, ref, watch, nextTick } from "vue";
 
-const props = withDefaults(defineProps<{ align?: "left" | "right"; label: string }>(), { align: "left" });
+// block: the trigger fills its row (the workspace name in the file list)
+const props = withDefaults(defineProps<{ align?: "left" | "right"; label: string; block?: boolean }>(), { align: "left", block: false });
 const open = ref(false);
 const root = ref<HTMLElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
@@ -65,6 +66,7 @@ function chose() {
       type="button"
       data-trigger
       class="btn"
+      :class="{ 'w-full min-w-0 justify-between': props.block }"
       :aria-expanded="open"
       aria-haspopup="menu"
       :aria-label="props.label"

@@ -167,8 +167,8 @@ export const GUIDE_END = `## Exporting
   page address is sent, never file names, links you open or document contents.
 - Open files and your settings are remembered **on this device** (in the
   browser's own storage) so they are still there next time.
-  **Close workspace** (the × beside the workspace name in the file list, or
-  **Open → Close workspace**) removes them.
+  **Close workspace** (click the workspace name at the top of the file list,
+  or **Open → Close workspace**) removes them.
 - Documents opened from a link are fetched by your browser directly from that
   site. Images from other websites are held back by default; click a
   placeholder to load it, or turn them on under **Settings → View → Privacy**.

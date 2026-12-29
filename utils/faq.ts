@@ -12,7 +12,7 @@ export const FAQ: readonly { q: string; a: string }[] = [
   },
   {
     q: "Where are my files kept, and how do I remove them?",
-    a: "In your browser's storage on this device, so they are still there when you come back. To remove them, choose Close workspace in the file list. Clearing this site's data in your browser removes them too. Nothing is kept anywhere else.",
+    a: "In your browser's storage on this device, so they are still there when you come back. To remove them, click the workspace name at the top of the file list and choose Close workspace. Clearing this site's data in your browser removes them too. Nothing is kept anywhere else.",
   },
   {
     q: "Which kinds of Markdown does it read?",
