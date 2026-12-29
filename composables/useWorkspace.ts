@@ -997,10 +997,13 @@ async function doRestore() {
     // Under the lock, stored data and the saving marker together: a save running
     // in another tab finishes first, and none can start (and set its marker)
     // between the two reads, so its marker is not mistaken for a lost write.
+    // Tombstones kept in IndexedDB (localStorage refused them), read before the
+    // lock: that database is a fallback, bounded in time (see closedDb), and
+    // must not hold the workspace lock (other tabs' saves) while it is slow.
+    // A close after this read is that tab's own to finish.
+    const inIdb = await readClosed<Tombstone>().catch(() => [] as Tombstone[]);
     const [data, meta, lastShown, marker] = await withLock(async () => {
       let [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
-      // (its own database: a failure there must not cost the workspace)
-      const inIdb = await readClosed<Tombstone>().catch(() => [] as Tombstone[]);
       const tombs = [...readTombstones(), ...inIdb.filter((t) => Array.isArray(t.ids) && typeof t.rev === "number")];
       if (tombs.length) {
         // a closed workspace whose delete never ran (the tab went away first): finish it
@@ -1012,8 +1015,8 @@ async function doRestore() {
         if (closedMarker(tombs)) lsRemove(SAVING_KEY);
         // their records are gone (or are another tab's newer save): nothing left to guard
         writeTombstones([]);
-        // only those read: one another tab is writing now stays
-        if (inIdb.length) await removeClosed(inIdb.map((t) => t.key)).catch(() => {});
+        // only those read (one another tab is writing now stays), and outside the lock
+        if (inIdb.length) void removeClosed(inIdb.map((t) => t.key)).catch(() => {});
       }
       let mk: { rev?: number } | null = null;
       try {

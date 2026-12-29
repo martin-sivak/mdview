@@ -96,6 +96,8 @@ describe("images are shown by their bytes", () => {
     vi.stubGlobal("confirm", ask);
     const pending = ws.restore();
     const opening = ws.addFiles([{ path: "new.md", kind: "md", text: "new", size: 3 }], { replace: true, label: "New" });
+    // (the read starts after a look at the tombstone database)
+    await vi.waitUntil(() => release !== undefined);
     release();
     await pending;
     expect(await opening).toBe(false);
