@@ -23,6 +23,7 @@ import { sanitizeSvg } from "../utils/md/render";
 import { hasLocalStorage, lsGet, lsRemove, lsSet } from "../utils/md/storage";
 import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../utils/md/backup";
 import { displayText } from "../utils/md/remote";
+import { readClosed, removeClosed, writeClosed } from "../utils/md/closedDb";
 
 /**
  * idb-keyval calls that always fail as a rejected promise. Where reading
@@ -75,15 +76,6 @@ const IDB_REV = "mdview.workspace.v1.rev";
  * so navigating never makes other tabs stale.
  */
 const IDB_CUR = "mdview.workspace.v1.current";
-/**
- * Tombstones (see CLOSED_KEY) when localStorage would not take them. In a
- * database of their own: in the workspace's store the write queued behind the
- * big put it guards against, and was dropped with the page before it ran.
- * Opened by restore() (which reads it), so a close writes it at once.
- */
-const IDB_CLOSED = "mdview.workspace.v1.closed";
-let closedStore: kv.UseStore | undefined;
-const closedDb = () => (closedStore ??= kv.createStore("mdview-closed", "keyval"));
 /** Synchronous last-moment copy of unsaved edits (see writeBackup) */
 const BACKUP_KEY = "mdview.unsaved.v1";
 const BACKUP_MAX = 2_000_000;
@@ -385,7 +377,11 @@ function readTombstones(): Tombstone[] {
   const all = [...parseTombstones(lsGet(CLOSED_KEY)), ...parseTombstones(inSession)];
   return all.filter((t, i) => all.findIndex((u) => u.key === t.key) === i);
 }
-/** False when neither localStorage nor sessionStorage took them (full or blocked) */
+/**
+ * False when localStorage did not take them (full or blocked). sessionStorage
+ * then gets them, as a quick guard for a reload, but it goes with the tab: the
+ * caller also needs another place.
+ */
 function writeTombstones(list: Tombstone[]): boolean {
   const ss = session();
   if (!list.length) {
@@ -400,17 +396,12 @@ function writeTombstones(list: Tombstone[]): boolean {
   const json = JSON.stringify(list);
   if (lsSet(CLOSED_KEY, json)) return true;
   try {
-    if (ss) {
-      ss.setItem(CLOSED_KEY, json);
-      return true;
-    }
+    ss?.setItem(CLOSED_KEY, json);
   } catch {
     /* full or blocked too */
   }
   return false;
 }
-/** This tab put tombstones in IndexedDB (localStorage refused them): removed once its closes are done */
-let idbTombstones = false;
 /** IndexedDB tombstones not yet landed: a reload now could bring the closed workspace back */
 let closeUnsure = 0;
 /** Whether a stored record (with the revision record written with it) belongs to a closed workspace */
@@ -423,18 +414,21 @@ async function closeAll() {
   generation++;
   closes++;
   // before anything can go wrong or the tab can go away: this workspace is closed
+  let idbTomb: Promise<boolean> | null = null;
   const tomb: Tombstone | null = staleTab.value ? null : { ids: [...new Set([wsId, storedWsId])], rev: knownRev, tab: TAB, key: newWsId() };
   if (tomb) {
     const list = [...readTombstones(), tomb];
     // full localStorage: this tab's unload backup belongs to the closed workspace anyway, and makes room
     if (!writeTombstones(list) && (clearBackup(), !writeTombstones(list))) {
-      // Still refused: into IndexedDB, issued now rather than after the lock.
-      // That takes a few milliseconds, and a reload in them drops it (and the
-      // delete): until it lands, leaving the page asks first (beforeunload).
-      idbTombstones = true;
+      // Refused (sessionStorage may have taken it, but that guards a reload
+      // only: it goes with the tab). Into IndexedDB too, issued now rather
+      // than after the lock. That takes a few milliseconds, and leaving the
+      // page in them drops it (and the delete): until it lands, leaving asks
+      // first (beforeunload).
       closeUnsure++;
-      void idbSet(IDB_CLOSED, list, closedDb())
-        .catch(() => {})
+      idbTomb = writeClosed([tomb])
+        .then(() => true)
+        .catch(() => false)
         .finally(() => closeUnsure--);
     }
   }
@@ -468,12 +462,8 @@ async function closeAll() {
     // done (deleted, or another tab's newer workspace is there): the tombstone has done its work
     .then(async () => {
       if (!tomb) return;
-      const rest = readTombstones().filter((t) => t.key !== tomb.key);
-      writeTombstones(rest);
-      if (idbTombstones && rest.length === 0) {
-        idbTombstones = false;
-        await idbDel(IDB_CLOSED, closedDb());
-      }
+      writeTombstones(readTombstones().filter((t) => t.key !== tomb.key));
+      if (idbTomb && (await idbTomb)) await removeClosed([tomb.key]);
     })
     // storage failed: the tombstone stays, and the next restore deletes the record
     .catch(() => {});
@@ -1010,8 +1000,8 @@ async function doRestore() {
     const [data, meta, lastShown, marker] = await withLock(async () => {
       let [d, m, c] = (await idbGetMany([IDB_KEY, IDB_REV, IDB_CUR])) as [StoredWorkspace | undefined, RevMeta | undefined, string | null | undefined];
       // (its own database: a failure there must not cost the workspace)
-      const inIdb = (await idbGet(IDB_CLOSED, closedDb()).catch(() => undefined)) as Tombstone[] | undefined;
-      const tombs = [...readTombstones(), ...(Array.isArray(inIdb) ? inIdb : [])];
+      const inIdb = await readClosed<Tombstone>().catch(() => [] as Tombstone[]);
+      const tombs = [...readTombstones(), ...inIdb.filter((t) => Array.isArray(t.ids) && typeof t.rev === "number")];
       if (tombs.length) {
         // a closed workspace whose delete never ran (the tab went away first): finish it
         if (d && isClosed(tombs, d.id, m)) {
@@ -1022,7 +1012,8 @@ async function doRestore() {
         if (closedMarker(tombs)) lsRemove(SAVING_KEY);
         // their records are gone (or are another tab's newer save): nothing left to guard
         writeTombstones([]);
-        if (inIdb !== undefined) await idbDel(IDB_CLOSED, closedDb()).catch(() => {});
+        // only those read: one another tab is writing now stays
+        if (inIdb.length) await removeClosed(inIdb.map((t) => t.key)).catch(() => {});
       }
       let mk: { rev?: number } | null = null;
       try {
