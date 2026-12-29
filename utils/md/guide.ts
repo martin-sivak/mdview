@@ -167,7 +167,8 @@ export const GUIDE_END = `## Exporting
   page address is sent, never file names, links you open or document contents.
 - Open files and your settings are remembered **on this device** (in the
   browser's own storage) so they are still there next time.
-  **Open → Close all and forget** removes them.
+  **Close workspace** (the × beside the workspace name in the file list, or
+  **Open → Close workspace**) removes them.
 - Documents opened from a link are fetched by your browser directly from that
   site. Images from other websites are held back by default; click a
   placeholder to load it, or turn them on under **Settings → View → Privacy**.
@@ -184,7 +185,7 @@ export const GUIDE_END = `## Exporting
 export const FAQ: [string, string][] = [
   [
     "Are my Markdown files uploaded anywhere?",
-    "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Close all and forget.",
+    "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Close workspace.",
   ],
   [
     "Can I open a whole folder or a zip of Markdown files?",

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { FAQ } from "~/utils/faq";
+
 const emit = defineEmits<{ files: []; folder: []; url: []; paste: []; sample: []; tour: [] }>();
 const FEATURES = [
   ["Every major flavour", "GitHub, Obsidian, Pandoc, MkDocs, CommonMark: alerts, callouts, admonitions, wiki links, footnotes, definition lists."],
@@ -48,6 +50,18 @@ const FEATURES = [
       </div>
     </div>
 
+    <section class="mt-16" aria-labelledby="faq-title">
+      <h2 id="faq-title" class="text-[19px] font-medium tracking-[-0.01em]">Questions</h2>
+      <div class="border-line mt-4 border-t">
+        <details v-for="item in FAQ" :key="item.q" class="faq border-line border-b">
+          <summary class="flex cursor-pointer items-center justify-between gap-4 py-3.5 text-[15px] font-medium">
+            {{ item.q }}<Icon name="chevron" class="faq-chev text-muted flex-none" />
+          </summary>
+          <p class="text-body max-w-[720px] pb-4 text-[14px] leading-relaxed">{{ item.a }}</p>
+        </details>
+      </div>
+    </section>
+
     <p class="text-muted mt-16 text-center text-[12.5px]">
       Free and open source (MIT) · no login, no cookies · your files never leave your browser · by
       <a href="https://martin-sivak.com" class="ul">Martin Sivák</a> ·
@@ -62,5 +76,22 @@ const FEATURES = [
   border: 1.5px dashed var(--line);
   border-radius: 20px;
   background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 70%);
+}
+.faq summary {
+  list-style: none;
+}
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+.faq summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.faq-chev {
+  transition: transform 0.15s;
+}
+.faq[open] .faq-chev {
+  transform: rotate(90deg);
 }
 </style>

@@ -7,6 +7,7 @@ import { lsGet } from "~/utils/md/storage";
 import type { Rendered } from "~/utils/md/render";
 import type { LinkReport } from "~/utils/md/links";
 import { toggleTaskLine, type Heading } from "~/utils/md/plugins";
+import { FAQ } from "~/utils/faq";
 
 const ws = useWorkspace();
 const { settings, features, css } = useSettings();
@@ -58,6 +59,21 @@ watch(ws.structure, () => version.value++);
 // (the browser bar colour follows the theme in plugins/theme-color.client.ts)
 useHead({
   title: () => (docTitle.value ? `${docTitle.value} · mdview` : "mdview: Markdown viewer in your browser"),
+});
+// The landing page's FAQ as structured data, from the same list it shows
+// (EmptyState.vue). Here and not in nuxt.config: /guide has no FAQ on it.
+useHead({
+  script: [
+    {
+      type: "application/ld+json",
+      innerHTML: JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "@id": "https://mdview.martin-sivak.com/#faq",
+        mainEntity: FAQ.map(({ q, a }) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })),
+      }),
+    },
+  ],
 });
 // The document styles live in a <style> element of our own: through useHead an
 // empty stylesheet (the default preset) left the previous preset's CSS in place
@@ -204,7 +220,7 @@ function startTour() {
 
 /**
  * Ask before a link replaces the open workspace. Edited files get the same
- * question as "Close all" (closeAll's wording). Without edits, a link that
+ * question as "Close workspace" (closeWorkspace's wording). Without edits, a link that
  * did not come from the Open dialog (a ?url= link from another site, a .md
  * link in the document, a pasted URL) still asks, so nothing a page links to
  * can silently swap out what is open.
@@ -399,7 +415,7 @@ function openFromTree(path: string) {
 
 watch(ws.current, (c) => {
   if (pendingHash.value === null) pendingHash.value = "";
-  // no document any more (last file removed, Close all): back to the default title
+  // no document any more (last file removed, Close workspace): back to the default title
   if (!c) {
     docTitle.value = "";
     headings.value = [];
@@ -586,11 +602,25 @@ async function printDoc() {
   await flushPreview();
   window.print();
 }
-async function closeAll() {
-  if (!ws.confirmDiscard("Close everything anyway? Your edits will be lost.")) return;
+/**
+ * Close the workspace: it is forgotten on this device at once, and an Undo
+ * toast can bring it back for UNDO_MS (from memory; useWorkspace retires the
+ * undo as soon as anything newer happens). Edits still ask first, as the undo
+ * window is short.
+ */
+const UNDO_MS = 10_000;
+let undoTimer: ReturnType<typeof setTimeout> | undefined;
+async function closeWorkspace() {
+  if (!ws.confirmDiscard("Close the workspace anyway? Your edits will be lost.")) return;
   editing.value = false;
-  await ws.closeAll();
-  toast("Workspace closed and forgotten on this device");
+  if (!(await ws.closeWorkspace())) return;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => ws.dropUndo(), UNDO_MS);
+}
+async function undoClose() {
+  clearTimeout(undoTimer);
+  if (await ws.undoClose()) toast("Workspace restored");
+  else toast("This workspace can no longer be restored", 4500);
 }
 
 // -------------------------------------------------------------- keyboard ---
@@ -898,7 +928,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <button class="menu-item" role="menuitem" @click="openSample(false)"><Icon name="sparkles" />Sample workspace</button>
           <template v-if="hasFiles">
             <div class="menu-sep" />
-            <button class="menu-item" role="menuitem" @click="closeAll"><Icon name="trash" />Close all and forget</button>
+            <button class="menu-item" role="menuitem" @click="closeWorkspace"><Icon name="x" />Close workspace</button>
           </template>
         </UiMenu>
 
@@ -981,8 +1011,11 @@ function onSearchPick(path: string, line: number | null, query: string) {
           :class="treeDrawer ? 'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:shadow-xl' : 'max-lg:hidden'"
         >
           <div class="flex h-full flex-col">
-            <div v-if="ws.label.value" class="text-muted border-line truncate border-b px-4 py-2.5 text-[12.5px]" :title="ws.label.value">
-              {{ ws.label.value }}
+            <div v-if="hasFiles" class="border-line flex items-center gap-1 border-b py-1 pr-1.5 pl-4">
+              <span class="text-muted min-w-0 flex-1 truncate text-[12.5px]" :title="ws.label.value || 'Workspace'">{{ ws.label.value || "Workspace" }}</span>
+              <button type="button" class="btn btn-icon ws-close" aria-label="Close workspace" title="Close workspace" @click="closeWorkspace">
+                <Icon name="x" :size="15" />
+              </button>
             </div>
             <FileTree
               class="min-h-0 flex-1"
@@ -1097,6 +1130,10 @@ function onSearchPick(path: string, line: number | null, query: string) {
     <div v-if="ws.status.busy" class="no-print toast fixed bottom-5 left-1/2 z-50 -translate-x-1/2" role="status">Reading files…</div>
     <div class="no-print fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2" aria-live="polite">
       <div v-for="t in toasts" :key="t.id" class="toast">{{ t.text }}</div>
+      <div v-if="ws.canUndoClose.value" class="toast">
+        Workspace closed and forgotten on this device
+        <button type="button" class="ul ml-2 font-medium" @click="undoClose">Undo</button>
+      </div>
       <div v-if="ws.storageError.value && ws.storageError.value !== dismissedStorage" class="toast">
         {{ ws.storageError.value }}
         <button type="button" class="ul ml-2" @click="dismissedStorage = ws.storageError.value">Dismiss</button>

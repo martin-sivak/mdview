@@ -40,6 +40,7 @@ const md = (path: string, text: string) => ({ path, kind: "md" as const, text, s
 
 afterEach(() => {
   vi.useRealTimers();
+  delete (navigator as { locks?: unknown }).locks; // set by a test that runs with Web Locks
   db.store.clear();
   db.dropWrites = false;
   db.hold = false;
@@ -519,5 +520,188 @@ describe("round 9: the unload backup belongs to one stored workspace", () => {
     expect(b.files.value.get("README.md")!.text).toBe("A readme");
     expect(b.dirtyCount.value).toBe(0);
     expect(b.storageError.value).toMatch(/not saved completely/);
+  });
+});
+
+describe("close with undo", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const img = () => ({ path: "img/logo.png", kind: "image" as const, blob: new Blob([PNG]), size: PNG.length });
+  // a closed workspace is deleted, then saved as empty: either way no file is stored
+  const storedCount = () => (db.store.get("mdview.workspace.v1") as { files: unknown[] } | undefined)?.files.length ?? 0;
+  // (the mocked IndexedDB cannot clone a jsdom Blob back out: tests that reload leave the image out)
+  async function opened(withImage = true) {
+    const a = await newTab();
+    const docs = [md("README.md", "readme"), md("b.md", "b original"), md("c.md", "c original")];
+    await a.addFiles(withImage ? [...docs, img()] : docs, { replace: true, label: "proj" });
+    await settle();
+    a.updateText("b.md", "b edited"); // edited
+    a.updateText("c.md", "c edited");
+    a.updateText("c.md", "c original"); // undone back to its original: not edited
+    a.open("b.md");
+    await settle();
+    return a;
+  }
+  it("close, then reload: empty, storage forgotten at once", async () => {
+    vi.useFakeTimers();
+    const a = await opened();
+    expect(await a.closeWorkspace()).toBe(true);
+    expect(a.files.value.size).toBe(0);
+    expect(a.canUndoClose.value).toBe(true);
+    expect(storedCount()).toBe(0);
+    const b = await newTab();
+    expect(b.files.value.size).toBe(0);
+  });
+  it("nothing open: closeWorkspace returns false and offers no undo", async () => {
+    vi.useFakeTimers();
+    const a = await newTab();
+    expect(await a.closeWorkspace()).toBe(false);
+    expect(a.canUndoClose.value).toBe(false);
+    expect(await a.undoClose()).toBe(false);
+  });
+  it("close, undo, reload: everything back with the same edited flags and originals", async () => {
+    vi.useFakeTimers();
+    const a = await opened(false);
+    await a.closeWorkspace();
+    expect(await a.undoClose()).toBe(true);
+    expect(a.canUndoClose.value).toBe(false);
+    expect([...a.files.value.keys()].sort()).toEqual(["README.md", "b.md", "c.md"]);
+    expect(a.label.value).toBe("proj");
+    expect(a.current.value).toBe("b.md");
+    expect(a.files.value.get("b.md")!.dirty).toBe(true);
+    expect(a.files.value.get("c.md")!.dirty).toBe(false);
+    // the originals are still known: undoing b's edit makes it unedited, editing c makes it edited
+    a.updateText("b.md", "b original");
+    expect(a.files.value.get("b.md")!.dirty).toBe(false);
+    a.updateText("b.md", "b edited");
+    a.updateText("c.md", "c again");
+    expect(a.files.value.get("c.md")!.dirty).toBe(true);
+    await settle();
+    const b = await newTab();
+    expect(b.files.value.get("b.md")!.text).toBe("b edited");
+    expect(b.files.value.get("b.md")!.dirty).toBe(true);
+    expect(b.files.value.get("README.md")!.dirty).toBeFalsy();
+    expect(b.label.value).toBe("proj");
+  });
+  it("undo still works after this tab's own saves following the close have landed", async () => {
+    vi.useFakeTimers();
+    // as in Chrome: Web Locks run one holder at a time, so the save of the empty
+    // record (requested by the close itself) lands only after closeWorkspace returned
+    let tail: Promise<unknown> = Promise.resolve();
+    const locks = { request: (_n: string, fn: () => Promise<unknown>) => (tail = tail.then(fn, fn)) };
+    Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+    const a = await opened(false);
+    const revNow = () => (db.store.get("mdview.workspace.v1.rev") as { rev: number }).rev;
+    // IndexedDB takes real time: the close's write lands, closeWorkspace returns, and only then the empty record's
+    db.hold = true;
+    const closing = a.closeWorkspace();
+    await vi.advanceTimersByTimeAsync(0);
+    db.held.shift()!();
+    expect(await closing).toBe(true);
+    const r0 = revNow();
+    db.hold = false;
+    await vi.advanceTimersByTimeAsync(0);
+    while (db.held.length) db.held.shift()!();
+    await settle(2000);
+    expect(revNow()).toBeGreaterThan(r0); // a newer revision, written by this tab
+    expect(a.canUndoClose.value).toBe(true);
+    expect(await a.undoClose()).toBe(true);
+    expect(a.staleTab.value).toBe(false);
+    expect(a.files.value.get("b.md")!.dirty).toBe(true);
+    await settle();
+    const b = await newTab();
+    expect(b.files.value.get("b.md")!.text).toBe("b edited");
+    expect(b.files.value.get("c.md")!.text).toBe("c original");
+  });
+  it("undo brings image files back with their bytes and a new display URL", async () => {
+    vi.useFakeTimers();
+    const a = await opened();
+    expect(a.urlFor("img/logo.png")).toBeTruthy();
+    await a.closeWorkspace();
+    expect(a.urlFor("img/logo.png")).toBeUndefined();
+    const made = vi.spyOn(URL, "createObjectURL");
+    await a.undoClose();
+    expect(a.files.value.get("img/logo.png")!.blob!.size).toBe(PNG.length);
+    expect(a.urlFor("img/logo.png")).toBeTruthy();
+    expect(made).toHaveBeenCalled();
+    made.mockRestore();
+  });
+  it("undo after a new open is refused and the new workspace stays", async () => {
+    vi.useFakeTimers();
+    const a = await opened();
+    await a.closeWorkspace();
+    await a.addFiles([md("new.md", "new")], { label: "new" });
+    expect(a.canUndoClose.value).toBe(false);
+    expect(await a.undoClose()).toBe(false);
+    expect([...a.files.value.keys()]).toEqual(["new.md"]);
+    await settle();
+    expect((await newTab()).files.value.has("new.md")).toBe(true);
+  });
+  it("a second close, a removal, or dropUndo retires the undo", async () => {
+    vi.useFakeTimers();
+    const a = await opened();
+    await a.closeWorkspace();
+    a.dropUndo();
+    expect(await a.undoClose()).toBe(false);
+    expect(a.files.value.size).toBe(0);
+    await a.addFiles([md("x.md", "x"), md("y.md", "y")], { replace: true });
+    await a.closeWorkspace();
+    await a.closeAll();
+    expect(await a.undoClose()).toBe(false);
+    await a.addFiles([md("x.md", "x"), md("y.md", "y")], { replace: true });
+    await a.closeWorkspace();
+    expect(await a.undoClose()).toBe(true);
+    a.removeFile("y.md");
+    await a.closeWorkspace();
+    a.updateText("x.md", "nothing to edit"); // no-op on an empty workspace
+    expect(a.canUndoClose.value).toBe(true);
+  });
+  it("close in tab A while tab B is open: B goes stale; after another tab wrote, A's undo is refused", async () => {
+    vi.useFakeTimers();
+    await opened(false);
+    const a = await newTab(); // A and B both show the workspace
+    const b = await newTab();
+    await a.closeWorkspace();
+    expect(storedCount()).toBe(0);
+    // B's next save finds the newer revision: stale, and it writes nothing back
+    b.updateText("README.md", "B's edit");
+    await settle();
+    expect(b.staleTab.value).toBe(true);
+    expect(storedCount()).toBe(0);
+    // a third tab opens something new and saves it
+    const c = await newTab();
+    await c.addFiles([md("other.md", "other")], { replace: true });
+    await settle();
+    expect(await a.undoClose()).toBe(false);
+    expect(a.staleTab.value).toBe(true);
+    const stored = db.store.get("mdview.workspace.v1") as { files: { path: string }[] };
+    expect(stored.files.map((f) => f.path)).toEqual(["other.md"]);
+  });
+  it("closing with a save pending (debounced or already running) brings nothing back", async () => {
+    vi.useFakeTimers();
+    const a = await opened();
+    a.updateText("README.md", "typed just before closing");
+    await a.closeWorkspace(); // the debounced save is due in 400 ms
+    await settle(2000);
+    expect(storedCount()).toBe(0);
+    expect((await newTab()).files.value.size).toBe(0);
+    // a save that had already started when the close came
+    const b = await newTab();
+    await b.addFiles([md("x.md", "x")], { replace: true });
+    await settle();
+    b.updateText("x.md", "x2");
+    vi.advanceTimersByTime(400); // the save starts and is waiting for IndexedDB
+    // nothing of the closed workspace is written once the close has begun, not even briefly
+    const written: string[] = [];
+    const set = db.store.set.bind(db.store);
+    db.store.set = (k: string, v: unknown) => {
+      if (k === "mdview.workspace.v1") written.push(...(v as { files: { path: string }[] }).files.map((f) => f.path));
+      return set(k, v);
+    };
+    await b.closeWorkspace();
+    await settle(2000);
+    db.store.set = set;
+    expect(written).toEqual([]);
+    expect(storedCount()).toBe(0);
+    expect(b.staleTab.value).toBe(false);
   });
 });

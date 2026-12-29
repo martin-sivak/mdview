@@ -52,7 +52,7 @@ const STEPS = [
   {
     target: "help",
     title: "That's it",
-    body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your files are remembered on this device until you choose Close all.",
+    body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your files are remembered on this device until you choose Close workspace.",
   },
 ];
 

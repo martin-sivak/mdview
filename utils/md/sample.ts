@@ -81,7 +81,7 @@ flowchart LR
 
 > [!NOTE]
 > Nothing you open here leaves your browser. Files are remembered on this
-> device until you choose **Close all**.
+> device until you choose **Close workspace**.
 
 [^fn]: Footnotes collect at the end of the document, with links back.
 `;

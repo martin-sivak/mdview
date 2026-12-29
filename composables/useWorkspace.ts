@@ -139,6 +139,8 @@ const structure = ref(0);
 
 function touch() {
   generation++;
+  // anything opened, edited or removed after a close is newer than what an undo would bring back
+  dropUndo();
   // after an unreadable restore the workspace started empty: any content now
   // (opened, pasted, an image) is the user continuing in its place, and is saved over it
   readFailed = false;
@@ -308,6 +310,8 @@ function updateText(path: string, text: string) {
 
 async function closeAll() {
   generation++;
+  closes++;
+  dropUndo();
   structure.value++;
   cancelSave();
   storedTexts.clear();
@@ -332,6 +336,87 @@ async function closeAll() {
     storedWsId = wsId;
     announce(rev);
   }).catch(() => {});
+}
+
+/** Bumped by every close: a save that was already running for the closed workspace must not write it back */
+let closes = 0;
+
+/** What a close took away, kept in memory only while its Undo is offered */
+interface ClosedWorkspace {
+  files: WsFile[];
+  clean: Map<string, string>;
+  label: string;
+  baseUrl?: string;
+  current: string | null;
+  /** generation right after the close: anything newer in this tab retires the undo */
+  gen: number;
+}
+let closed: ClosedWorkspace | null = null;
+/** Whether undoClose() would bring the closed workspace back */
+const canUndoClose = ref(false);
+
+/** Forget the closed workspace (the Undo toast expired, or something newer happened) */
+function dropUndo() {
+  closed = null;
+  canUndoClose.value = false;
+}
+
+/**
+ * Close the workspace, keeping a copy in memory for an Undo. Storage is
+ * forgotten at once, as with closeAll: a tab closed while the Undo is offered
+ * leaves nothing behind. False when nothing was open.
+ */
+async function closeWorkspace(): Promise<boolean> {
+  if (files.value.size === 0) return false;
+  const snap = {
+    files: [...files.value.values()],
+    clean: new Map(cleanTexts),
+    label: label.value,
+    baseUrl: baseUrl.value,
+    current: current.value,
+  };
+  const done = closeAll();
+  const gen = generation; // just after the close's own change
+  await done;
+  // a stale tab's copy is older than what is stored, and anything opened while
+  // storage was being cleared is newer: no undo for either
+  if (staleTab.value || generation !== gen) return true;
+  closed = { ...snap, gen };
+  canUndoClose.value = true;
+  return true;
+}
+
+/**
+ * Bring back the workspace closeWorkspace() took away, with the same edited
+ * files and the same originals (so an edit undone to its original is still not
+ * "edited"). Refused, changing nothing, once anything newer happened: in this
+ * tab (a generation since the close) or in another (a newer stored revision).
+ */
+async function undoClose(): Promise<boolean> {
+  const snap = closed;
+  if (!snap || staleTab.value || generation !== snap.gen) {
+    dropUndo();
+    return false;
+  }
+  dropUndo();
+  // Another tab wrote since: its workspace is newer. This tab's own writes
+  // after the close (the empty record saved once nothing is shown) do not
+  // count: they raised knownRev, or are this tab's even while still landing.
+  const meta = (await idbGet(IDB_REV).catch(() => undefined)) as RevMeta | undefined;
+  if ((meta?.rev ?? 0) > knownRev && meta?.tab !== TAB) {
+    markStale();
+    return false;
+  }
+  // something happened while that was read
+  if (generation !== snap.gen || staleTab.value) return false;
+  // through the ordinary open path: display copies (image URLs) are made again and the save follows as usual
+  const res = await addFiles(snap.files, { replace: true, confirmed: true, label: snap.label, baseUrl: snap.baseUrl, open: snap.current ?? undefined });
+  if (!res) return false;
+  cleanTexts.clear();
+  for (const [p, t] of snap.clean) if (files.value.has(p)) cleanTexts.set(p, t);
+  // a document restored without any record of its original stays as it was (edited)
+  triggerRef(files);
+  return true;
 }
 
 // ------------------------------------------------------------ reading input --
@@ -493,6 +578,7 @@ function announce(rev: number) {
 function markStale() {
   staleTab.value = true;
   cancelSave();
+  dropUndo();
 }
 
 /** Read-check-write of the stored workspace must not interleave with another tab's */
@@ -691,6 +777,7 @@ async function save(onIssued?: () => void) {
   };
   storedCurrent = record.current;
   const gen = generation;
+  const closesAtStart = closes;
   saving++;
   try {
     if (gen === contentGen) {
@@ -703,6 +790,8 @@ async function save(onIssued?: () => void) {
     }
     await withLock(async () => {
       const meta = (await idbGet(IDB_REV)) as RevMeta | undefined;
+      // the workspace this was saving has been closed since: storage must stay forgotten
+      if (closes !== closesAtStart) return;
       // another tab wrote after we loaded: writing now would throw its work away
       if ((meta?.rev ?? 0) > knownRev) return markStale();
       const rev = Math.max(meta?.rev ?? 0, knownRev) + 1;
@@ -913,6 +1002,10 @@ export function useWorkspace() {
     removeFile,
     updateText,
     closeAll,
+    closeWorkspace,
+    undoClose,
+    canUndoClose,
+    dropUndo,
     confirmDiscard,
     flushSave,
     writeIssued,
