@@ -16,7 +16,7 @@ const STEPS = [
   {
     target: "tree",
     title: "Your files",
-    body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list at the top, close a file with ×. ⌘\\ hides the list.",
+    body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list, remove a file with ×, or click the workspace name to close the whole workspace. ⌘\\ hides the list.",
   },
   {
     target: "doc",

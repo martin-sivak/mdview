@@ -48,6 +48,12 @@ onBeforeUnmount(() => {
 function close() {
   open.value = false;
 }
+// Tab out of an open menu closes it: left open, it covered the control that
+// now has focus (the workspace menu sits over the file filter)
+function onFocusOut(e: FocusEvent) {
+  const to = e.relatedTarget as Node | null;
+  if (open.value && to && root.value && !root.value.contains(to)) open.value = false;
+}
 // Choosing an item removes it, and focus fell to <body>. Give it back to the
 // trigger, unless the action moved it somewhere on purpose (a dialog's field).
 // A timeout lets dialogs opened by the action take focus first.
@@ -61,7 +67,7 @@ function chose() {
 </script>
 
 <template>
-  <div ref="root" class="relative">
+  <div ref="root" class="relative" @focusout="onFocusOut">
     <button
       type="button"
       data-trigger
