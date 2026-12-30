@@ -15,7 +15,8 @@
 // call gives up after TIMEOUT ms (a read finds nothing, a write is reported as
 // not written, a removal leaves the tombstones; the next visit tries again).
 
-const NAME = "mdview-closed";
+/** The first workspace's (and every older build's) database; other workspaces pass their own name */
+export const CLOSED_DB = "mdview-closed";
 const STORE = "t";
 const TIMEOUT = 1500;
 
@@ -42,9 +43,9 @@ function bounded<T>(p: Promise<T>, fallback: T | Error, ms = TIMEOUT): Promise<T
   });
 }
 
-function request(f: IDBFactory, version?: number): Promise<IDBDatabase> {
+function request(f: IDBFactory, name: string, version?: number): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const q = version === undefined ? f.open(NAME) : f.open(NAME, version);
+    const q = version === undefined ? f.open(name) : f.open(name, version);
     q.onupgradeneeded = () => {
       const db = q.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
@@ -64,12 +65,12 @@ function request(f: IDBFactory, version?: number): Promise<IDBDatabase> {
  * Open it with the store in place. A database of the same name from an older
  * build has a different store: it is upgraded (one version up) to add ours.
  */
-async function open(f: IDBFactory): Promise<IDBDatabase> {
-  const db = await request(f);
+async function open(f: IDBFactory, name: string): Promise<IDBDatabase> {
+  const db = await request(f, name);
   if (db.objectStoreNames.contains(STORE)) return db;
   const next = db.version + 1;
   db.close();
-  return request(f, next);
+  return request(f, name, next);
 }
 
 function done(tx: IDBTransaction): Promise<void> {
@@ -80,30 +81,30 @@ function done(tx: IDBTransaction): Promise<void> {
 }
 
 /** Whether the database may exist: false only when the browser can say it does not */
-async function mayExist(f: IDBFactory): Promise<boolean> {
+async function mayExist(f: IDBFactory, name: string): Promise<boolean> {
   if (typeof f.databases !== "function") return true;
   try {
-    return (await f.databases()).some((d) => d.name === NAME);
+    return (await f.databases()).some((d) => d.name === name);
   } catch {
     return true;
   }
 }
 
 /** Delete it; a delete another connection blocks is left to finish whenever that closes */
-function drop(f: IDBFactory) {
+function drop(f: IDBFactory, name: string) {
   try {
-    f.deleteDatabase(NAME);
+    f.deleteDatabase(name);
   } catch {
     /* nothing to do */
   }
 }
 
 /** Store tombstones (one record each); resolves once the write has landed, rejects if it did not (or not in time) */
-export function writeClosed<T extends ClosedRecord>(list: T[]): Promise<void> {
+export function writeClosed<T extends ClosedRecord>(list: T[], name = CLOSED_DB): Promise<void> {
   const run = async () => {
     const f = idb();
     if (!f) throw new Error("no IndexedDB");
-    const db = await open(f);
+    const db = await open(f, name);
     try {
       const tx = db.transaction(STORE, "readwrite");
       for (const t of list) tx.objectStore(STORE).put(t, t.key);
@@ -116,11 +117,11 @@ export function writeClosed<T extends ClosedRecord>(list: T[]): Promise<void> {
 }
 
 /** The stored tombstones, or none (without creating the database when the browser can tell it is absent) */
-export function readClosed<T extends ClosedRecord>(): Promise<T[]> {
+export function readClosed<T extends ClosedRecord>(name = CLOSED_DB): Promise<T[]> {
   const run = async (): Promise<T[]> => {
     const f = idb();
-    if (!f || !(await mayExist(f))) return [];
-    const db = await open(f);
+    if (!f || !(await mayExist(f, name))) return [];
+    const db = await open(f, name);
     let all: unknown[] = [];
     try {
       const tx = db.transaction(STORE, "readonly");
@@ -131,7 +132,7 @@ export function readClosed<T extends ClosedRecord>(): Promise<T[]> {
       db.close();
     }
     // opened only to look (no databases() to ask) and empty: not left behind
-    if (all.length === 0) drop(f);
+    if (all.length === 0) drop(f, name);
     return (all as T[]).filter((t) => t && typeof t.key === "string");
   };
   return bounded(
@@ -146,11 +147,11 @@ export function readClosed<T extends ClosedRecord>(): Promise<T[]> {
  * another tab before it is kept; one written in the instant between that
  * transaction and the delete request would be lost with the database.
  */
-export function removeClosed(keys: string[]): Promise<void> {
+export function removeClosed(keys: string[], name = CLOSED_DB): Promise<void> {
   const run = async () => {
     const f = idb();
-    if (!f || !(await mayExist(f))) return;
-    const db = await open(f);
+    if (!f || !(await mayExist(f, name))) return;
+    const db = await open(f, name);
     let left = 1;
     try {
       const tx = db.transaction(STORE, "readwrite");
@@ -162,7 +163,7 @@ export function removeClosed(keys: string[]): Promise<void> {
     } finally {
       db.close();
     }
-    if (left === 0) drop(f);
+    if (left === 0) drop(f, name);
   };
   return bounded(
     run().catch(() => undefined),
