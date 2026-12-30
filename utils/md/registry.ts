@@ -151,6 +151,7 @@ function sanitizeEntry(v: unknown): WsEntry | null {
 /** The workspaces, most recently used first */
 export function readRegistry(): WsEntry[] {
   try {
+    // damaged: read as empty; the stored workspaces are listed again from their own records (useWorkspace's recoverList)
     const raw = JSON.parse(lsGet(REGISTRY_KEY) ?? "[]") as unknown;
     const list = (Array.isArray(raw) ? raw : []).map(sanitizeEntry).filter((e): e is WsEntry => !!e);
     const seen = new Set<string>();
@@ -160,8 +161,11 @@ export function readRegistry(): WsEntry[] {
   }
 }
 
+/** Whether the last write of the list reached localStorage (false: full or blocked; it then lasts for this visit) */
+export let registryStored = true;
 export function writeRegistry(list: WsEntry[]): boolean {
-  return lsSet(REGISTRY_KEY, JSON.stringify(list));
+  registryStored = lsSet(REGISTRY_KEY, JSON.stringify(list));
+  return registryStored;
 }
 
 /**

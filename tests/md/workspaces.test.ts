@@ -39,6 +39,7 @@ vi.mock("idb-keyval", () => ({
       return Promise.resolve(write());
     }),
   del: (k: string) => gate(async () => void db.store.delete(k)),
+  keys: () => gate(async () => [...db.store.keys()]),
 }));
 // like the real one: reading never creates the database, and it goes once empty
 vi.mock("../../utils/md/closedDb", () => ({
@@ -416,5 +417,142 @@ describe("several workspaces", () => {
     expect(await b.switchTo("main")).toBe(true);
     expect(ask).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  it("data round 1: two switches at once never show a workspace empty (nor let the next open overwrite it)", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "AAA")], { label: "A" });
+    await settle();
+    const A = a.slot.value;
+    await a.openAsWorkspace([md("b.md", "BBB")], { label: "B" });
+    await settle();
+    const B = a.slot.value;
+    await a.openAsWorkspace([md("x.md", "XXX")], { label: "X" });
+    await settle();
+    db.hold = true;
+    a.updateText("x.md", "XXX edited");
+    await settle(450);
+    const p1 = a.switchTo(A);
+    const p2 = a.switchTo(B);
+    db.hold = false;
+    db.held.splice(0).forEach((f) => f());
+    await settle(50);
+    await Promise.all([p1, p2]);
+    expect(a.slot.value).toBe(B);
+    expect(a.files.value.get("b.md")?.text).toBe("BBB");
+    await a.openAsWorkspace([md("new.md", "NEW")], { label: "new" });
+    await settle();
+    expect(stored(`mdview.ws.${B}`)!.files.map((f) => f.path)).toEqual(["b.md"]);
+    expect(stored(`mdview.ws.${a.slot.value}`)!.files.map((f) => f.path)).toEqual(["new.md"]);
+  });
+
+  it("data round 1: deleting a workspace that could not be read back deletes its data", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "A" });
+    await settle();
+    await a.openAsWorkspace([md("big.md", "BIG")], { label: "Big" });
+    await settle();
+    const big = a.slot.value;
+    db.failRead = true;
+    const b = await newTab();
+    db.failRead = false;
+    expect(b.slot.value).toBe(big);
+    expect(b.files.value.size).toBe(0);
+    expect(await b.deleteWorkspace()).toBe(true);
+    await settle();
+    expect(stored(`mdview.ws.${big}`)).toBeUndefined();
+    expect(registry().some((e) => e.id === big)).toBe(false);
+  });
+
+  it("data round 1: a stale tab cannot delete (the live workspace keeps its entry, name and settings)", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "A" });
+    await settle();
+    await a.openAsWorkspace([md("x.md", "X")], { label: "X" });
+    await settle();
+    const x = a.slot.value;
+    a.renameWorkspace("My thesis");
+    const b = await newTab();
+    b.updateText("x.md", "newer in B");
+    await settle();
+    a.updateText("x.md", "older in A");
+    await settle();
+    expect(a.staleTab.value).toBe(true);
+    expect(await a.deleteWorkspace()).toBe(false);
+    expect(registry().find((e) => e.id === x)?.name).toBe("My thesis");
+    expect(stored(`mdview.ws.${x}`)!.files[0]!.text).toBe("newer in B");
+  });
+
+  it("data round 1: Undo never writes over what another tab opened in the deleted workspace's place", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("y.md", "Y")], { label: "Y" });
+    await settle();
+    await a.openAsWorkspace([md("x.md", "X")], { label: "X" });
+    await settle();
+    const x = a.slot.value;
+    await a.deleteWorkspace();
+    await settle();
+    const y = a.slot.value;
+    sessionStorage.setItem("mdview.active.v1", x);
+    const b = await newTab();
+    await b.openAsWorkspace([md("bnew.md", "B NEW")], { label: "bnew" });
+    await settle();
+    expect(await a.undoClose()).toBe(false);
+    await settle();
+    expect(stored(`mdview.ws.${x}`)!.files.map((f) => f.text)).toEqual(["B NEW"]);
+    // and the tab is back where it was
+    expect(a.slot.value).toBe(y);
+  });
+
+  it("data round 1: opening the sample over itself asks before replacing edits", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("README.md", "sample")], { label: "Sample workspace", sample: true });
+    await settle();
+    a.updateText("README.md", "my edit");
+    const ask = vi.fn(() => false);
+    vi.stubGlobal("confirm", ask);
+    expect(await a.openAsWorkspace([md("README.md", "sample")], { label: "Sample workspace", sample: true })).toBe(false);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(a.files.value.get("README.md")!.text).toBe("my edit");
+    vi.unstubAllGlobals();
+  });
+
+  it("data round 1: a tab that never switched reloads onto its own workspace", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("y.md", "Y")], { label: "Y" });
+    await settle();
+    const y = a.slot.value;
+    await a.openAsWorkspace([md("x.md", "X")], { label: "X" });
+    await settle();
+    const x = a.slot.value;
+    sessionStorage.clear();
+    const t = await newTab();
+    expect(t.slot.value).toBe(x);
+    const mine = sessionStorage.getItem("mdview.active.v1");
+    await a.switchTo(y);
+    sessionStorage.clear();
+    sessionStorage.setItem("mdview.active.v1", mine!);
+    const t2 = await newTab();
+    expect(t2.slot.value).toBe(x);
+  });
+
+  it("data round 1: a damaged list is rebuilt from the stored workspaces", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "alpha" });
+    await settle();
+    await a.openAsWorkspace([md("b.md", "B"), md("c.md", "C")], { label: "beta" });
+    await settle();
+    localStorage.setItem("mdview.workspaces.v1", "{damaged");
+    const b = await freshTab();
+    await settle();
+    expect(b.workspaces.value.map((e) => e.name).sort()).toEqual(["alpha", "beta"]);
+    expect(b.workspaces.value.find((e) => e.name === "beta")!.files).toBe(2);
   });
 });

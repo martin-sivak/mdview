@@ -647,7 +647,10 @@ async function doDelete() {
   editing.value = false;
   // a phone's drawer would otherwise pop back open over the document on Undo
   treeDrawer.value = false;
-  if (!(await ws.deleteWorkspace())) return;
+  if (!(await ws.deleteWorkspace())) {
+    if (ws.staleTab.value) toast("Another tab has a newer copy of this workspace: reload this tab first.", 5000, "ws");
+    return;
+  }
   deletedName.value = name;
   if (!ws.canUndoClose.value) return;
   toasts.value = toasts.value.filter((t) => t.key !== "ws");
@@ -1225,6 +1228,10 @@ function onSearchPick(path: string, line: number | null, query: string) {
         {{ deletedName ? `“${displayText(deletedName, 40)}” deleted` : "Workspace deleted" }} and forgotten on this device
         <button type="button" class="ul ml-2 font-medium" aria-keyshortcuts="Meta+Z Control+Z" @click="undoClose">Undo</button
         ><span class="text-muted ml-1 text-[12px]">⌘Z</span>
+      </div>
+      <div v-if="ws.listUnsaved.value && !ws.storageBlocked.value && dismissedStorage !== 'list'" class="toast" role="alert">
+        Browser storage is full, so the list of workspaces could not be saved. Delete a workspace you no longer need to make room.
+        <button type="button" class="ul ml-2" @click="dismissedStorage = 'list'">Dismiss</button>
       </div>
       <div v-if="ws.storageError.value && ws.storageError.value !== dismissedStorage" class="toast">
         {{ ws.storageError.value }}

@@ -25,7 +25,7 @@ import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../
 import { displayText } from "../utils/md/remote";
 import { readClosed, removeClosed, writeClosed } from "../utils/md/closedDb";
 import { displayName, keysFor, MAIN, newSlotId, rememberSlot, type SlotKeys, type WsEntry } from "../utils/md/registry";
-import { activeSlot, deleteEntry, updateEntry, wsEntries } from "./useRegistry";
+import { activeSlot, deleteEntry, listUnsaved, updateEntry, wsEntries } from "./useRegistry";
 
 /**
  * idb-keyval calls that always fail as a rejected promise. Where reading
@@ -84,6 +84,10 @@ const PATCH_FROM = 4096;
 interface RevMeta {
   rev: number;
   tab: string;
+  /** what the workspace list shows of it, so a lost or damaged list can be rebuilt (see recoverList) */
+  label?: string;
+  files?: number;
+  size?: number;
 }
 interface StoredWorkspace {
   files: WsFile[];
@@ -541,7 +545,7 @@ async function closeWorkspace(): Promise<boolean> {
  * "edited"). Refused, changing nothing, once anything newer happened: in this
  * tab (a generation since the close) or in another (a newer stored revision).
  */
-async function undoClose(): Promise<boolean> {
+async function undoCloseNow(): Promise<boolean> {
   const snap = closed;
   if (!snap || staleTab.value || generation !== snap.gen) {
     dropUndo();
@@ -549,7 +553,17 @@ async function undoClose(): Promise<boolean> {
   }
   dropUndo();
   // deleted, and this tab moved on to another workspace: back to its slot first
-  if (snap.slot !== slot && !(await switchTo(snap.slot, { keepUndo: true }))) return false;
+  const from = slot;
+  if (snap.slot !== slot && !(await switchToNow(snap.slot, { keepUndo: true }))) return false;
+  // Another tab opened something in the deleted workspace's place since (it is
+  // there now, or its revision is newer than the close): that is newer than
+  // what the undo would bring back, and is never written over.
+  const meta = (await idbGet(K.rev).catch(() => undefined)) as RevMeta | undefined;
+  if (files.value.size || staleTab.value || (meta?.rev ?? 0) > knownRev) {
+    // refused: back to the workspace this tab was showing
+    if (from !== slot) await switchToNow(from);
+    return false;
+  }
   if (snap.entry) updateEntry(snap.slot, { ...snap.entry, used: Date.now() });
   // Nothing is read from storage first: the workspace is back in memory and its
   // save starts at once. Another tab that wrote since has made this one stale
@@ -602,7 +616,7 @@ function isStored(): boolean {
  * (blocked or failing storage, another tab's newer copy) does it ask before
  * leaving it behind. False when the user stays.
  */
-async function switchTo(id: string, opts: { keepUndo?: boolean } = {}): Promise<boolean> {
+async function switchToNow(id: string, opts: { keepUndo?: boolean } = {}): Promise<boolean> {
   if (restoring) await restoring;
   if (id === slot) return true;
   // the pending save now, and wait for whatever is writing
@@ -649,8 +663,8 @@ async function switchTo(id: string, opts: { keepUndo?: boolean } = {}): Promise<
 }
 
 /** An empty, new workspace (listed once something is opened in it, or it is named) */
-function newWorkspace(): Promise<boolean> {
-  return switchTo(newSlotId());
+function newWorkspaceNow(): Promise<boolean> {
+  return switchToNow(newSlotId());
 }
 
 /**
@@ -659,13 +673,23 @@ function newWorkspace(): Promise<boolean> {
  * recently used other workspace, if there is one. undoClose() brings it back,
  * name and settings included, while its Undo is offered.
  */
-async function deleteWorkspace(): Promise<boolean> {
+async function deleteWorkspaceNow(): Promise<boolean> {
   const id = slot;
   const entry = wsEntries.value.find((e) => e.id === id);
-  if (!entry && files.value.size === 0) return false;
+  // a tab out of date has an older copy: the workspace belongs to the newer tab (its toast says to reload)
+  if (staleTab.value) return false;
+  if (!entry && files.value.size === 0 && !readFailed) return false;
   const lbl = label.value;
-  const undoable = await closeWorkspace();
+  // out of the list before the delete starts: a reload while it waits for the lock must not list it again
   deleteEntry(id);
+  // Nothing open (a workspace that could not be read back, say): its stored
+  // record goes all the same.
+  const undoable = files.value.size ? await closeWorkspace() : (await closeAll(), false);
+  if (staleTab.value) {
+    // another tab saved a newer copy meanwhile: nothing was deleted, and it stays listed
+    if (entry) updateEntry(id, entry);
+    return false;
+  }
   // An empty workspace has nothing to close, but its name and settings are
   // deleted too: it gets an undo of its own. Never an older delete's undo,
   // which the toast would then name as this one.
@@ -679,15 +703,37 @@ async function deleteWorkspace(): Promise<boolean> {
   }
   if (snap) snap.entry = entry;
   const next = wsEntries.value.find((e) => e.id !== id);
-  if (next && (await switchTo(next.id, { keepUndo: true })) && closed === snap && snap) snap.gen = generation;
+  if (next && (await switchToNow(next.id, { keepUndo: true })) && closed === snap && snap) snap.gen = generation;
   return true;
 }
+
+/**
+ * Workspace actions run one at a time: two switches at once (a second pick
+ * while a save was running) both reset the state and shared one restore,
+ * showing a workspace empty that the next file opened then overwrote.
+ */
+let queue: Promise<unknown> = Promise.resolve();
+function serial<A extends unknown[], R>(fn: (...a: A) => Promise<R>): (...a: A) => Promise<R> {
+  return (...a: A) => {
+    const run = queue.then(() => fn(...a));
+    queue = run.catch(() => {});
+    return run;
+  };
+}
+const switchTo = serial(switchToNow);
+const newWorkspace = serial(newWorkspaceNow);
+const deleteWorkspace = serial(deleteWorkspaceNow);
+const undoClose = serial(undoCloseNow);
+const openAsWorkspace = serial(openAsWorkspaceNow);
 
 /** Name the workspace shown; an empty name goes back to following what is opened */
 function renameWorkspace(name: string) {
   const n = name.trim().slice(0, 200);
-  // no name for a workspace not listed yet: nothing to list
-  if (!n && !wsEntries.value.some((e) => e.id === slot)) return;
+  const listed = wsEntries.value.some((e) => e.id === slot);
+  // no name for a workspace not listed yet: nothing to list; and a tab out of
+  // date does not list again a workspace another tab deleted
+  // (unlisted, yet stored by this tab: it was listed then, so another tab deleted it)
+  if (!listed && (!n || staleTab.value || (files.value.size > 0 && wsId !== "" && storedWsId === wsId))) return;
   updateEntry(slot, n ? { name: n, auto: false } : { name: label.value, auto: true });
 }
 
@@ -697,28 +743,69 @@ function renameWorkspace(name: string) {
  * nothing open is replaced. With storage blocked there is only one workspace,
  * replaced as before (asking first about edits).
  */
-async function openAsWorkspace(list: WsFile[], opts: { label?: string; open?: string; baseUrl?: string; sample?: boolean } = {}): Promise<AddResult | false> {
+async function openAsWorkspaceNow(
+  list: WsFile[],
+  opts: { label?: string; open?: string; baseUrl?: string; sample?: boolean } = {},
+): Promise<AddResult | false> {
   if (restoring) await restoring;
   if (!storageBlocked) {
     const sample = opts.sample ? wsEntries.value.find((e) => e.sample) : undefined;
     if (sample && sample.id !== slot) {
-      if (!(await switchTo(sample.id))) return false;
+      if (!(await switchToNow(sample.id))) return false;
       // still there: shown as it was left, edits and all
       if (files.value.size) return { paths: [], renamed: 0 };
     } else if (files.value.size && !(sample && sample.id === slot)) {
-      if (!(await switchTo(newSlotId()))) return false;
+      if (!(await switchToNow(newSlotId()))) return false;
     }
   }
-  const res = await addFiles(list, { replace: true, confirmed: !storageBlocked || undefined, label: opts.label, open: opts.open, baseUrl: opts.baseUrl });
+  // Replacing what is open (the sample opened again over itself, or storage
+  // blocked) asks first about edits, as before; an empty workspace has none.
+  const res = await addFiles(list, {
+    replace: true,
+    confirmed: files.value.size === 0 || undefined,
+    label: opts.label,
+    open: opts.open,
+    baseUrl: opts.baseUrl,
+  });
   if (res && opts.sample && !storageBlocked) updateEntry(slot, { sample: true });
   return res;
+}
+
+const sizeOf = (list: WsFile[]) => list.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0);
+
+/**
+ * Rebuild list entries for workspaces stored without one: the list (in
+ * localStorage) was damaged, cleared, or could not be written (storage full).
+ * Each stored workspace's small revision record says what to show; the
+ * workspaces themselves are not read. Runs once, after the first restore.
+ */
+let recovered = false;
+async function recoverList() {
+  if (recovered || storageBlocked) return;
+  recovered = true;
+  try {
+    const keys = (await safe(kv.keys)()) as IDBValidKey[];
+    const all = new Set(keys.map(String));
+    for (const key of all) {
+      const m = /^mdview\.ws\.([a-z0-9]+)\.rev$/.exec(key) ?? (key === "mdview.workspace.v1.rev" ? [key, MAIN] : null);
+      const id = m?.[1];
+      if (!id || wsEntries.value.some((e) => e.id === id)) continue;
+      const k = keysFor(id);
+      // only a workspace with a record (a deleted one keeps its revision, not its record)
+      if (!all.has(k.data)) continue;
+      const meta = (await idbGet(k.rev)) as RevMeta | undefined;
+      updateEntry(id, { name: meta?.label || "Recovered workspace", auto: !meta?.label, files: meta?.files ?? 0, size: meta?.size ?? 0, used: 0 });
+    }
+  } catch {
+    /* no key listing (or storage refused): nothing to rebuild from */
+  }
 }
 
 /** The list entry follows each save of a workspace with files: its size, and its name while that follows what is open */
 function noteSaved(k: SlotKeys, record: StoredWorkspace) {
   const e = wsEntries.value.find((x) => x.id === k.slot);
   if (!e && record.files.length === 0) return;
-  const size = record.files.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0);
+  const size = sizeOf(record.files);
   updateEntry(k.slot, { size, files: record.files.length, used: Date.now(), ...(e?.auto !== false && record.label ? { name: record.label } : {}) });
 }
 
@@ -1066,9 +1153,9 @@ function writeBackup(): boolean {
   }
 }
 
-function readBackup(): Backup | null {
+function readBackup(k: SlotKeys = K): Backup | null {
   try {
-    const raw = lsGet(K.backup);
+    const raw = lsGet(k.backup);
     const b = raw ? (JSON.parse(raw) as Backup) : null;
     return b && typeof b.rev === "number" && b.files && typeof b.files === "object" ? b : null;
   } catch {
@@ -1125,7 +1212,7 @@ async function saveNow(onIssued?: () => void) {
       const put = record.files.length
         ? idbSetMany([
             [k.data, { ...record, rev }],
-            [k.rev, { rev, tab: TAB } satisfies RevMeta],
+            [k.rev, { rev, tab: TAB, label: record.label, files: record.files.length, size: sizeOf(record.files) } satisfies RevMeta],
           ])
         : idbDel(k.data).then(() => idbSetMany([[k.rev, { rev, tab: TAB } satisfies RevMeta]]));
       onIssued?.();
@@ -1158,6 +1245,8 @@ async function saveNow(onIssued?: () => void) {
   }
 }
 
+/** The slot the running (or last) restore reads: a switch while it ran is not its business */
+let restoredSlot = "";
 /** Load the stored workspace (and any unsaved edits backed up at unload). Opening files waits for it. */
 function restore(): Promise<void> {
   restoring ??= doRestore().finally(() => (restoring = null));
@@ -1166,6 +1255,7 @@ function restore(): Promise<void> {
 
 async function doRestore() {
   const k = K;
+  restoredSlot = k.slot;
   const gen = generation;
   try {
     // Under the lock, stored data and the saving marker together: a save running
@@ -1211,12 +1301,12 @@ async function doRestore() {
     // Edits backed up at unload apply when nothing newer was stored since: either
     // no save followed them, or only the same tab's own saves did (possibly
     // dropped mid-unload: savedAt tells). Another tab's later save wins.
-    const backup = readBackup();
+    const backup = readBackup(k);
     // ...and only to the workspace it was made from (a replace may not have been stored)
     wsId = storedWsId = data?.id ?? "";
     const fresh = backup && (backup.id ?? "") === wsId && (backup.rev === knownRev || (meta?.tab === backup.tab && backup.savedAt >= (data?.savedAt ?? 0)));
     const extra = fresh ? backup.files : null;
-    if (backup && !extra) clearBackup();
+    if (backup && !extra) clearBackup(k);
     const list = (data?.files ?? []).map(typedByPath);
     storedTexts.clear();
     for (const f of list) if (f.kind === "md") storedTexts.set(f.path, f.text ?? "");
@@ -1291,9 +1381,13 @@ async function doRestore() {
       }
     }
   }
+  // listed with files, found empty (an older build's tab closed it): the list says so now
+  const listedAs = wsEntries.value.find((e) => e.id === slot);
+  if (restoredSlot === slot && files.value.size === 0 && listedAs?.files) updateEntry(slot, { files: 0, size: 0 });
   // without localStorage there is no unload backup: save sooner
   if (!hasLocalStorage()) backupFailed = true;
   restored.value = true;
+  void recoverList();
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 }
 
@@ -1384,6 +1478,8 @@ export function useWorkspace() {
     entry,
     workspaceName,
     storageBlocked: blocked,
+    /** The list of workspaces could not be saved (localStorage full) */
+    listUnsaved,
     undoClose,
     canUndoClose,
     dropUndo,
