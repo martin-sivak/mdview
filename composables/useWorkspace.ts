@@ -592,7 +592,8 @@ const blocked = ref(false);
  * stored state, by this tab, of the workspace in memory.
  */
 function isStored(): boolean {
-  return files.value.size === 0 || (!staleTab.value && !storageBlocked && !readFailed && contentGen === generation && storedWsId === wsId && wsId !== "");
+  // (a stale tab that changed nothing since it loaded holds an older copy of what is stored: nothing of it is lost)
+  return files.value.size === 0 || (!storageBlocked && !readFailed && contentGen === generation && storedWsId === wsId && wsId !== "");
 }
 
 /**
@@ -611,7 +612,8 @@ async function switchTo(id: string, opts: { keepUndo?: boolean } = {}): Promise<
   if (!isStored()) {
     const n = [...files.value.values()].filter((f) => f.dirty).length;
     const what = n ? `${n} edited file${n === 1 ? "" : "s"}` : "The files open now";
-    if (typeof confirm === "function" && !confirm(`${what} could not be saved in this browser. Switch anyway? They will be lost.`)) return false;
+    const why = staleTab.value ? "were not saved: another tab changed or deleted this workspace" : "could not be saved in this browser";
+    if (typeof confirm === "function" && !confirm(`${what} ${why}. Switch anyway? They will be lost.`)) return false;
   }
   switches++;
   generation++;
@@ -661,10 +663,20 @@ async function deleteWorkspace(): Promise<boolean> {
   const id = slot;
   const entry = wsEntries.value.find((e) => e.id === id);
   if (!entry && files.value.size === 0) return false;
+  const lbl = label.value;
   const undoable = await closeWorkspace();
   deleteEntry(id);
-
-  const snap = undoable ? closed : null;
+  // An empty workspace has nothing to close, but its name and settings are
+  // deleted too: it gets an undo of its own. Never an older delete's undo,
+  // which the toast would then name as this one.
+  let snap: ClosedWorkspace | null = undoable ? closed : null;
+  if (!snap) {
+    dropUndo();
+    if (entry && !staleTab.value) {
+      snap = closed = { files: [], clean: new Map(), label: lbl, current: null, gen: generation, slot: id };
+      canUndoClose.value = true;
+    }
+  }
   if (snap) snap.entry = entry;
   const next = wsEntries.value.find((e) => e.id !== id);
   if (next && (await switchTo(next.id, { keepUndo: true })) && closed === snap && snap) snap.gen = generation;
@@ -674,6 +686,8 @@ async function deleteWorkspace(): Promise<boolean> {
 /** Name the workspace shown; an empty name goes back to following what is opened */
 function renameWorkspace(name: string) {
   const n = name.trim().slice(0, 200);
+  // no name for a workspace not listed yet: nothing to list
+  if (!n && !wsEntries.value.some((e) => e.id === slot)) return;
   updateEntry(slot, n ? { name: n, auto: false } : { name: label.value, auto: true });
 }
 

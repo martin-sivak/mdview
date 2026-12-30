@@ -22,11 +22,12 @@ function onKey(e: KeyboardEvent) {
     open.value = false;
     (root.value?.querySelector("[data-trigger]") as HTMLElement | null)?.focus();
   }
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
     e.preventDefault();
     const items = Array.from(panel.value?.querySelectorAll<HTMLElement>(".menu-item:not(:disabled)") ?? []);
     const i = items.indexOf(document.activeElement as HTMLElement);
-    const next = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+    const next =
+      e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
     items[next]?.focus();
   }
 }
@@ -67,12 +68,12 @@ function chose() {
 </script>
 
 <template>
-  <div ref="root" class="relative" @focusout="onFocusOut">
+  <div ref="root" class="relative min-w-0" @focusout="onFocusOut">
     <button
       type="button"
       data-trigger
-      class="btn"
-      :class="{ 'w-full min-w-0 justify-between': props.block }"
+      class="btn max-w-full min-w-0"
+      :class="{ 'w-full justify-between': props.block }"
       :aria-expanded="open"
       aria-haspopup="menu"
       :aria-label="props.label"

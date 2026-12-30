@@ -35,7 +35,7 @@ watch(list, measure);
       <Icon name="chevron" :size="14" class="text-muted flex-none rotate-90" />
     </template>
     <div class="menu-label">Workspaces</div>
-    <div class="ws-list scroll-thin">
+    <div class="ws-list scroll-thin" role="group" aria-label="Workspaces">
       <button
         v-for="e in list"
         :key="e.id"

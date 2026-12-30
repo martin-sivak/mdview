@@ -366,4 +366,55 @@ describe("several workspaces", () => {
     expect(b.files.value.get("b.md")!.text).toBe("older");
     vi.unstubAllGlobals();
   });
+
+  it("UI round 1: Undo always brings back the workspace just deleted, even an empty one with a name", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("b.md", "b")], { label: "bee" });
+    await settle();
+    await a.newWorkspace();
+    a.renameWorkspace("E");
+    const e = a.slot.value;
+    await a.switchTo("main");
+    // delete bee: the tab lands on E (empty); then delete E, the last one
+    await a.deleteWorkspace();
+    expect(a.slot.value).toBe(e);
+    await a.deleteWorkspace();
+    expect(registry()).toEqual([]);
+    expect(a.canUndoClose.value).toBe(true);
+    expect(await a.undoClose()).toBe(true);
+    expect(a.slot.value).toBe(e);
+    expect(a.workspaceName.value).toBe("E");
+    expect(registry().map((x) => x.id)).toEqual([e]);
+    // bee stays deleted
+    expect(stored("mdview.workspace.v1")).toBeUndefined();
+  });
+
+  it("UI round 1: an empty name on a workspace not listed yet lists nothing", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "a")], { label: "alpha" });
+    await settle();
+    await a.newWorkspace();
+    a.renameWorkspace("   ");
+    expect(registry().length).toBe(1);
+  });
+
+  it("UI round 1: a stale tab that changed nothing switches without being asked", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "a")], { label: "alpha" });
+    await settle();
+    await a.openAsWorkspace([md("b.md", "b")], { label: "beta" });
+    await settle();
+    const b = await freshTab();
+    a.updateText("b.md", "newer");
+    await settle();
+    expect(b.staleTab.value).toBe(true);
+    const ask = vi.fn(() => false);
+    vi.stubGlobal("confirm", ask);
+    expect(await b.switchTo("main")).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
 });

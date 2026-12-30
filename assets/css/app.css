@@ -113,6 +113,8 @@
     position: absolute;
     z-index: 60;
     min-width: 230px;
+    /* a long name inside never pushes the menu off the screen */
+    max-width: min(340px, calc(100vw - 16px));
     padding: 5px;
     border: 1px solid var(--line);
     border-radius: 10px;

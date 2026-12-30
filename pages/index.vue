@@ -247,7 +247,8 @@ async function openAsWorkspace(files: WsFile[], opts: { label?: string; open?: s
   const from = ws.slot.value;
   const hadFiles = hasFiles.value;
   const res = await ws.openAsWorkspace(files, opts);
-  if (res && hadFiles && ws.slot.value !== from) toast("Opened as a new workspace. The one before is in the workspace menu.", 4500, "ws");
+  // (not for the sample: going back to its own workspace is not a new one)
+  if (res && hadFiles && ws.slot.value !== from && !opts.sample) toast("Opened as a new workspace. The one before is in the workspace menu.", 4500, "ws");
   return res;
 }
 
@@ -626,7 +627,21 @@ async function printDoc() {
 const UNDO_MS = 10_000;
 let undoTimer: ReturnType<typeof setTimeout> | undefined;
 const deletedName = ref("");
-async function deleteWorkspace() {
+/** A workspace action is running: a second one (a double click) does not start */
+let wsBusy = false;
+async function busy<T>(fn: () => Promise<T>): Promise<T | undefined> {
+  if (wsBusy) return undefined;
+  wsBusy = true;
+  try {
+    return await fn();
+  } finally {
+    wsBusy = false;
+  }
+}
+function deleteWorkspace() {
+  return busy(doDelete);
+}
+async function doDelete() {
   if (!ws.confirmDiscard("Delete the workspace anyway? Your edits will be lost.")) return;
   const name = ws.workspaceName.value;
   editing.value = false;
@@ -634,12 +649,16 @@ async function deleteWorkspace() {
   treeDrawer.value = false;
   if (!(await ws.deleteWorkspace())) return;
   deletedName.value = name;
+  if (!ws.canUndoClose.value) return;
   toasts.value = toasts.value.filter((t) => t.key !== "ws");
   clearTimeout(undoTimer);
   undoTimer = setTimeout(() => ws.dropUndo(), UNDO_MS);
   if (hasFiles.value) focusDocument();
 }
-async function undoClose() {
+function undoClose() {
+  return busy(doUndo);
+}
+async function doUndo() {
   clearTimeout(undoTimer);
   editing.value = false;
   if (await ws.undoClose()) {
@@ -650,17 +669,21 @@ async function undoClose() {
   } else toast("This workspace can no longer be restored", 4500, "ws");
 }
 
-async function switchWorkspace(id: string) {
-  editing.value = false;
-  treeDrawer.value = false;
-  if (!(await ws.switchTo(id))) return;
-  revealDocument();
-  focusDocument();
+function switchWorkspace(id: string) {
+  return busy(async () => {
+    editing.value = false;
+    treeDrawer.value = false;
+    if (!(await ws.switchTo(id))) return;
+    revealDocument();
+    focusDocument();
+  });
 }
-async function newWorkspace() {
-  editing.value = false;
-  treeDrawer.value = false;
-  await ws.newWorkspace();
+function newWorkspace() {
+  return busy(async () => {
+    editing.value = false;
+    treeDrawer.value = false;
+    await ws.newWorkspace();
+  });
 }
 const renaming = ref(false);
 function saveName(name: string) {
@@ -682,7 +705,11 @@ function onKey(e: KeyboardEvent) {
   const mod = e.metaKey || e.ctrlKey;
   const typing = (e.target as HTMLElement).closest?.("input, textarea, select, .cm-editor, [contenteditable]");
   const key = e.key.toLowerCase();
-  if (mod && key === "k") {
+  if (mod && key === "z" && !e.shiftKey && !typing && ws.canUndoClose.value) {
+    // the deleted workspace's Undo, from the keyboard (the toast's button is many Tabs away)
+    e.preventDefault();
+    undoClose();
+  } else if (mod && key === "k") {
     e.preventDefault();
     if (hasFiles.value) searchOpen.value = true;
   } else if (mod && key === "o") {
@@ -953,6 +980,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
         <ClientOnly>
           <WorkspaceMenu
             v-if="showWsMenu"
+            class="max-w-[min(18rem,32vw)] min-w-0 shrink"
             data-tour="workspace"
             @switch="switchWorkspace"
             @new="newWorkspace"
@@ -1195,7 +1223,8 @@ function onSearchPick(path: string, line: number | null, query: string) {
       <div v-for="t in toasts" :key="t.id" class="toast">{{ t.text }}</div>
       <div v-if="ws.canUndoClose.value" class="toast">
         {{ deletedName ? `“${displayText(deletedName, 40)}” deleted` : "Workspace deleted" }} and forgotten on this device
-        <button type="button" class="ul ml-2 font-medium" @click="undoClose">Undo</button>
+        <button type="button" class="ul ml-2 font-medium" aria-keyshortcuts="Meta+Z Control+Z" @click="undoClose">Undo</button
+        ><span class="text-muted ml-1 text-[12px]">⌘Z</span>
       </div>
       <div v-if="ws.storageError.value && ws.storageError.value !== dismissedStorage" class="toast">
         {{ ws.storageError.value }}

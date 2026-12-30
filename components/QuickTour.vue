@@ -36,7 +36,7 @@ const STEPS = [
   {
     target: "workspace",
     title: "Workspaces",
-    body: "Each folder, zip or link you open is a workspace of its own, kept on this device. Click its name to switch to another, start a new one, rename it or delete it.",
+    body: "Each folder, zip or link you open is a workspace of its own, kept on this device. Click its name (on small screens, at the top of the file list) to switch to another, start a new one, rename it or delete it.",
   },
   { target: "search", title: "Search everything", body: "⌘K finds a file by name or any text across all documents, and takes you to the match." },
   {
