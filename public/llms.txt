@@ -12,7 +12,7 @@ What it does:
 - Lets the user restyle every element (fonts, sizes, colours, spacing, borders, heading numbering) or pick a preset; styles export and import as JSON.
 - Side-by-side editing with live preview; pasted images are saved into the workspace.
 - Exports to PDF (print), a standalone HTML file with everything embedded, Markdown, or a zip of the workspace.
-- Remembers open files on the device (IndexedDB) until the user chooses "Close workspace" (in the file list). No account, no cookies; page views are counted with cookieless Vercel Web Analytics that never receives file names or contents.
+- Remembers open files on the device (IndexedDB) until the user chooses "Delete workspace" (on the workspace name). Several workspaces, each with its own files, edits and optional settings, switched from the workspace name. No account, no cookies; page views are counted with cookieless Vercel Web Analytics that never receives file names or contents.
 
 ## Docs
 

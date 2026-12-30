@@ -1250,7 +1250,14 @@ async function doRestore() {
       if (extra) scheduleSave();
       // a workspace stored before there was a list (or by an older build): listed now
       if (!wsEntries.value.some((e) => e.id === k.slot))
-        updateEntry(k.slot, { name: label.value, auto: true, files: list.length, size: list.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0) });
+        updateEntry(k.slot, {
+          name: label.value,
+          auto: true,
+          files: list.length,
+          size: list.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0),
+          // the sample opened before there was a list: opening the sample again comes back to it
+          ...(label.value === "Sample workspace" ? { sample: true } : {}),
+        });
     }
   } catch (e) {
     // blocked or broken storage: start empty and say once that nothing will be remembered

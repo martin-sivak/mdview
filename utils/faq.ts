@@ -12,7 +12,11 @@ export const FAQ: readonly { q: string; a: string }[] = [
   },
   {
     q: "Where are my files kept, and how do I remove them?",
-    a: "In your browser's storage on this device, so they are still there when you come back. To remove them, click the workspace name at the top of the file list and choose Close workspace. Clearing this site's data in your browser removes them too. Nothing is kept anywhere else.",
+    a: "In your browser's storage on this device, so they are still there when you come back. To remove them, click the workspace name (at the top of the file list, or after “mdview /” in the header) and choose Delete workspace. Clearing this site's data in your browser removes them too. Nothing is kept anywhere else.",
+  },
+  {
+    q: "Can I keep several projects open?",
+    a: "Yes. Each folder, zip or link you open gets a workspace of its own, with its files, edits and settings, all kept on this device. Switch between them, rename or delete them from the menu on the workspace name. Settings apply to every workspace unless you set some for one workspace only, under Settings → Applies to.",
   },
   {
     q: "Which kinds of Markdown does it read?",

@@ -159,6 +159,24 @@ export const GUIDE_END = `## Exporting
 | **Markdown file** (⌘S) | The current document, with your edits. |
 | **All files as zip** | The whole workspace with its folders, including images you added. |
 
+## Workspaces
+
+Everything you open is kept together as a **workspace**: its files, its
+edits, and which document you were reading. Opening a folder, a zip, a link
+or the sample while files are open starts a new workspace, so nothing is
+replaced; **Add to this workspace** (drop on the right half of the page)
+adds to the one shown.
+
+- Switch between workspaces, start a new one, rename or delete one from the
+  menu on the **workspace name**: after "mdview /" in the header, or at the
+  top of the file list. The start page lists them too.
+- **Settings** apply to every workspace. To give one workspace settings of
+  its own (a preset, a flavour, the file list hidden…), choose
+  **Applies to: This workspace** at the top of Settings. Each setting the
+  workspace has of its own is marked, with **Use default** to go back.
+  The theme (light or dark) is the same everywhere.
+- Each tab shows one workspace; two tabs can show different ones.
+
 ## Privacy and storage
 
 - Nothing you open is uploaded. Files are read by your browser; the site has
@@ -167,8 +185,9 @@ export const GUIDE_END = `## Exporting
   page address is sent, never file names, links you open or document contents.
 - Open files and your settings are remembered **on this device** (in the
   browser's own storage) so they are still there next time.
-  **Close workspace** (click the workspace name at the top of the file list,
-  or **Open → Close workspace**) removes them.
+  **Delete workspace** (click the workspace name, at the top of the file list
+  or after "mdview /" in the header, or **Open → Delete workspace**) removes
+  a workspace's files; **Undo** brings them back for a few seconds.
 - Documents opened from a link are fetched by your browser directly from that
   site. Images from other websites are held back by default; click a
   placeholder to load it, or turn them on under **Settings → View → Privacy**.
@@ -185,7 +204,7 @@ export const GUIDE_END = `## Exporting
 export const FAQ: [string, string][] = [
   [
     "Are my Markdown files uploaded anywhere?",
-    "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Close workspace.",
+    "No. mdview runs entirely in your browser: files are read on your device and never sent to a server. They are remembered in your browser's own storage until you choose Delete workspace.",
   ],
   [
     "Can I open a whole folder or a zip of Markdown files?",
@@ -214,6 +233,10 @@ export const FAQ: [string, string][] = [
   [
     "Can I change how the document looks?",
     "Yes. Settings → Style has presets (GitHub, Academic, Book, Compact, Typewriter) and lets you change the font, size, colour, spacing and borders of every element. Styles can be exported and imported as a file.",
+  ],
+  [
+    "Can I work on several projects at once?",
+    "Yes. Each folder, zip or link you open gets its own workspace with its files, edits and settings, kept on your device. Switch, rename or delete workspaces from the menu on the workspace name. Settings can be set for all workspaces or for one.",
   ],
   ["Is mdview free?", "Yes. mdview is free to use, needs no account, and is open source under the MIT licence."],
 ];

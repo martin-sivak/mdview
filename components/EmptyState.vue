@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { FAQ } from "~/utils/faq";
+import { displayName, formatBytes } from "~/utils/md/registry";
 
-const emit = defineEmits<{ files: []; folder: []; url: []; paste: []; sample: []; tour: [] }>();
+const emit = defineEmits<{ files: []; folder: []; url: []; paste: []; sample: []; tour: []; switch: [id: string] }>();
+const ws = useWorkspace();
+// the other workspaces kept on this device (this one is empty: it is the page you see)
+const others = computed(() => ws.workspaces.value.filter((e) => e.id !== ws.slot.value));
 const FEATURES = [
   ["Every major flavour", "GitHub, Obsidian, Pandoc, MkDocs, CommonMark: alerts, callouts, admonitions, wiki links, footnotes, definition lists."],
   ["Folders and zips", "Drop a whole project. Relative links between documents and images just work, and missing images get a slot to drop them into."],
@@ -43,6 +47,23 @@ const FEATURES = [
       </div>
     </div>
 
+    <ClientOnly>
+      <section v-if="others.length" class="mx-auto mt-12 w-full max-w-[620px]" aria-labelledby="ws-title">
+        <h2 id="ws-title" class="text-muted text-[13px]">Your workspaces on this device</h2>
+        <ul class="border-line mt-2 divide-y divide-[var(--line)] rounded-[10px] border">
+          <li v-for="e in others" :key="e.id">
+            <button type="button" class="ws-row" @click="emit('switch', e.id)">
+              <Icon name="folder" class="text-muted flex-none" />
+              <span class="min-w-0 flex-1 truncate text-left text-[14.5px]">{{ displayName(e) }}</span>
+              <span class="text-muted flex-none text-[12.5px]">{{
+                e.files ? `${e.files} file${e.files === 1 ? "" : "s"} · ${formatBytes(e.size)}` : "Empty"
+              }}</span>
+            </button>
+          </li>
+        </ul>
+      </section>
+    </ClientOnly>
+
     <div class="mt-14 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
       <div v-for="[t, d] in FEATURES" :key="t">
         <h2 class="text-[15px] font-medium">{{ t }}</h2>
@@ -71,6 +92,27 @@ const FEATURES = [
 </template>
 
 <style scoped>
+.ws-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+}
+.ws-row:hover,
+.ws-row:focus-visible {
+  background: var(--chip);
+  outline: none;
+}
+li:first-child .ws-row {
+  border-radius: 10px 10px 0 0;
+}
+li:last-child .ws-row {
+  border-radius: 0 0 10px 10px;
+}
+li:only-child .ws-row {
+  border-radius: 10px;
+}
 .drop-hero {
   padding: clamp(40px, 7vw, 72px) 24px;
   border: 1.5px dashed var(--line);

@@ -81,7 +81,8 @@ flowchart LR
 
 > [!NOTE]
 > Nothing you open here leaves your browser. Files are remembered on this
-> device until you choose **Close workspace**.
+> device until you choose **Delete workspace**. Open something else and it
+> gets a workspace of its own; switch between them on the workspace name.
 
 [^fn]: Footnotes collect at the end of the document, with links back.
 `;

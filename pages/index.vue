@@ -8,6 +8,7 @@ import type { Rendered } from "~/utils/md/render";
 import type { LinkReport } from "~/utils/md/links";
 import { toggleTaskLine, type Heading } from "~/utils/md/plugins";
 import { FAQ } from "~/utils/faq";
+import type { WsFile } from "~/utils/md/vfs";
 
 const ws = useWorkspace();
 const { settings, features, css } = useSettings();
@@ -130,8 +131,9 @@ async function ingest(list: File[], replace: boolean) {
     } else {
       // files without a document (images dropped alone) are added to the open workspace
       const asReplace = replace && (files.some((f) => f.kind === "md") || !hasFiles.value);
-      const res = await ws.addFiles(files, { replace: asReplace, label: asReplace ? label : undefined });
-      if (!res) return; // kept the unsaved edits
+      // opened (not added): a workspace of its own, unless the one shown is empty
+      const res = asReplace ? await openAsWorkspace(files, { label }) : await ws.addFiles(files, {});
+      if (!res) return; // stayed (edits that could not be saved)
       editing.value = false;
       revealDocument();
       if (asReplace && !files.some((f) => f.kind === "md")) toast(`Opened ${describeKinds(files.map((f) => f.kind))}, no Markdown document among them`, 6000);
@@ -174,7 +176,7 @@ async function onFileInput(e: Event) {
 
 async function openSample(tour = false) {
   // false: there were unsaved edits and the user chose to keep them
-  if ((await ws.addFiles(sampleFiles(), { replace: true, label: "Sample workspace" })) === false) return;
+  if ((await openAsWorkspace(sampleFiles(), { label: "Sample workspace", sample: true })) === false) return;
   editing.value = false;
   panel.value = null;
   focusDocument();
@@ -221,21 +223,32 @@ function startTour() {
 }
 
 /**
- * Ask before a link replaces the open workspace. Edited files get the same
- * question as "Close workspace" (closeWorkspace's wording). Without edits, a link that
- * did not come from the Open dialog (a ?url= link from another site, a .md
- * link in the document, a pasted URL) still asks, so nothing a page links to
- * can silently swap out what is open.
+ * Ask before a link replaces the open workspace: only where it would, with
+ * browser storage blocked (one workspace only). Otherwise a link opens as a
+ * workspace of its own and nothing open is lost. Asked before fetching rather
+ * than leaving it to addFiles: a download can take seconds and a question
+ * popping up after it reads as unprompted.
  */
 function confirmReplace(url: string, fromDialog: boolean): boolean {
-  // Asked before fetching rather than leaving it to addFiles: a download can
-  // take seconds and a question popping up after it reads as unprompted.
+  if (!ws.storageBlocked.value) return true;
   const n = ws.dirtyCount.value;
   if (n) return confirm(`${n} edited file${n === 1 ? " has" : "s have"} not been downloaded. Open the link anyway? Your edits will be lost.`);
   // only the parsed host and path are shown: the raw ?url= value can carry
   // newlines and invisible characters that would rewrite this question
   if (!fromDialog && hasFiles.value) return confirm(`Open ${displayUrl(url)}? It replaces the files open now.`);
   return true;
+}
+
+/**
+ * Open files as a workspace of their own (see useWorkspace.openAsWorkspace).
+ * When that left another workspace, say where it went.
+ */
+async function openAsWorkspace(files: WsFile[], opts: { label?: string; open?: string; baseUrl?: string; sample?: boolean }) {
+  const from = ws.slot.value;
+  const hadFiles = hasFiles.value;
+  const res = await ws.openAsWorkspace(files, opts);
+  if (res && hadFiles && ws.slot.value !== from) toast("Opened as a new workspace. The one before is in the workspace menu.", 4500, "ws");
+  return res;
 }
 
 // Only the newest request may finish: closing the dialog aborts it, and a
@@ -284,7 +297,7 @@ async function openUrl(url: string, from: "dialog" | "external" = "external") {
     if (stale()) return;
     // already asked above, before the download: confirmed skips addFiles'
     // own question so it is not asked twice
-    const added = await ws.addFiles(r.files, { replace: true, label: r.label, baseUrl: r.baseUrl ?? "", open: r.entry, confirmed: true });
+    const added = await openAsWorkspace(r.files, { label: r.label, baseUrl: r.baseUrl ?? "", open: r.entry });
     if (added === false) {
       remote.value.busy = false;
       return;
@@ -331,7 +344,7 @@ function hasFilesInDrag(e: DragEvent) {
 // replace the workspace, and then the link being fetched replaced it again).
 // The drag is still accepted with "none" so the browser does not navigate
 // away to the dropped file.
-const modalOpen = computed(() => !!openMode.value || searchOpen.value || touring.value || !!lightbox.value.src);
+const modalOpen = computed(() => !!openMode.value || searchOpen.value || touring.value || !!lightbox.value.src || renaming.value);
 function refuseDrop(e: DragEvent): boolean {
   if (!modalOpen.value) return false;
   e.preventDefault();
@@ -605,25 +618,30 @@ async function printDoc() {
   window.print();
 }
 /**
- * Close the workspace: it is forgotten on this device at once, and an Undo
- * toast can bring it back for UNDO_MS (from memory; useWorkspace retires the
- * undo as soon as anything newer happens). Edits still ask first, as the undo
- * window is short.
+ * Delete the workspace shown: it is forgotten on this device at once, and an
+ * Undo toast can bring it back for UNDO_MS (from memory; useWorkspace retires
+ * the undo as soon as anything newer happens). Edits still ask first, as the
+ * undo window is short. The tab moves on to the workspace used before it.
  */
 const UNDO_MS = 10_000;
 let undoTimer: ReturnType<typeof setTimeout> | undefined;
-async function closeWorkspace() {
-  if (!ws.confirmDiscard("Close the workspace anyway? Your edits will be lost.")) return;
+const deletedName = ref("");
+async function deleteWorkspace() {
+  if (!ws.confirmDiscard("Delete the workspace anyway? Your edits will be lost.")) return;
+  const name = ws.workspaceName.value;
   editing.value = false;
   // a phone's drawer would otherwise pop back open over the document on Undo
   treeDrawer.value = false;
-  if (!(await ws.closeWorkspace())) return;
+  if (!(await ws.deleteWorkspace())) return;
+  deletedName.value = name;
   toasts.value = toasts.value.filter((t) => t.key !== "ws");
   clearTimeout(undoTimer);
   undoTimer = setTimeout(() => ws.dropUndo(), UNDO_MS);
+  if (hasFiles.value) focusDocument();
 }
 async function undoClose() {
   clearTimeout(undoTimer);
+  editing.value = false;
   if (await ws.undoClose()) {
     toast("Workspace restored", 3200, "ws");
     // the Undo button is gone with its toast: keyboard users continue in the document
@@ -631,6 +649,30 @@ async function undoClose() {
     scroller.value?.focus({ preventScroll: true });
   } else toast("This workspace can no longer be restored", 4500, "ws");
 }
+
+async function switchWorkspace(id: string) {
+  editing.value = false;
+  treeDrawer.value = false;
+  if (!(await ws.switchTo(id))) return;
+  revealDocument();
+  focusDocument();
+}
+async function newWorkspace() {
+  editing.value = false;
+  treeDrawer.value = false;
+  await ws.newWorkspace();
+}
+const renaming = ref(false);
+function saveName(name: string) {
+  ws.renameWorkspace(name);
+  renaming.value = false;
+}
+// The header's workspace name, once there is one to show. Not before the page
+// is mounted: the prerendered page knows no workspaces, and a list read at
+// once (from localStorage) made hydration mismatch.
+const mounted = ref(false);
+onMounted(() => (mounted.value = true));
+const showWsMenu = computed(() => mounted.value && (hasFiles.value || ws.workspaces.value.length > 0));
 
 // -------------------------------------------------------------- keyboard ---
 function onKey(e: KeyboardEvent) {
@@ -906,8 +948,19 @@ function onSearchPick(path: string, line: number | null, query: string) {
       </button>
       <a href="/" class="mono mr-1 px-1.5 text-[14px] font-medium" @click.prevent="scroller?.scrollTo({ top: 0 })">mdview</a>
 
-      <nav v-if="crumbs.length" class="text-muted hidden min-w-0 items-center gap-1 text-[13px] md:flex" aria-label="Current file">
+      <nav v-if="showWsMenu || crumbs.length" class="text-muted hidden min-w-0 items-center gap-1 text-[13px] md:flex" aria-label="Workspace and current file">
         <span aria-hidden="true">/</span>
+        <ClientOnly>
+          <WorkspaceMenu
+            v-if="showWsMenu"
+            data-tour="workspace"
+            @switch="switchWorkspace"
+            @new="newWorkspace"
+            @rename="renaming = true"
+            @delete="deleteWorkspace"
+          />
+        </ClientOnly>
+        <span v-if="showWsMenu && crumbs.length" aria-hidden="true">/</span>
         <template v-for="(c, i) in crumbs" :key="i">
           <span :class="i === crumbs.length - 1 ? 'text-ink truncate font-medium' : 'truncate'">{{ c }}</span>
           <span v-if="i < crumbs.length - 1" aria-hidden="true">/</span>
@@ -937,7 +990,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <button class="menu-item" role="menuitem" @click="openSample(false)"><Icon name="sparkles" />Sample workspace</button>
           <template v-if="hasFiles">
             <div class="menu-sep" />
-            <button class="menu-item" role="menuitem" @click="closeWorkspace"><Icon name="x" />Close workspace</button>
+            <button class="menu-item" role="menuitem" @click="deleteWorkspace"><Icon name="trash" />Delete workspace</button>
           </template>
         </UiMenu>
 
@@ -1022,13 +1075,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           <div class="flex h-full flex-col">
             <!-- the workspace's own menu, on its name (an x here read as "close this drawer" on phones) -->
             <div v-if="hasFiles" class="border-line border-b px-2 py-1">
-              <UiMenu block :label="`Workspace: ${ws.label.value || 'Workspace'}`">
-                <template #trigger>
-                  <span class="text-muted min-w-0 truncate text-[12.5px]">{{ ws.label.value || "Workspace" }}</span>
-                  <Icon name="chevron" :size="14" class="text-muted flex-none rotate-90" />
-                </template>
-                <button class="menu-item" role="menuitem" @click="closeWorkspace"><Icon name="x" />Close workspace</button>
-              </UiMenu>
+              <WorkspaceMenu block @switch="switchWorkspace" @new="newWorkspace" @rename="renaming = true" @delete="deleteWorkspace" />
             </div>
             <FileTree
               class="min-h-0 flex-1"
@@ -1115,6 +1162,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
           @paste="openMode = 'paste'"
           @sample="openSample(false)"
           @tour="startTour"
+          @switch="switchWorkspace"
         />
       </main>
 
@@ -1130,7 +1178,9 @@ function onSearchPick(path: string, line: number | null, query: string) {
     >
       <div class="drop-target" :class="{ on: !hasFiles || dropZone === 'replace' }">
         <Icon name="upload" :size="28" />
-        <p class="mt-3 text-[17px] font-medium">{{ hasFiles ? "Open instead" : "Drop to open" }}</p>
+        <p class="mt-3 text-[17px] font-medium">
+          {{ hasFiles && !ws.storageBlocked.value ? "Open as a new workspace" : hasFiles ? "Open instead" : "Drop to open" }}
+        </p>
         <p class="text-muted mt-1 text-[13.5px]">Markdown files, folders, zips, images</p>
       </div>
       <div v-if="hasFiles" class="drop-target" :class="{ on: dropZone === 'add' }">
@@ -1144,7 +1194,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
     <div class="no-print fixed right-4 bottom-4 z-50 flex flex-col items-end gap-2" aria-live="polite">
       <div v-for="t in toasts" :key="t.id" class="toast">{{ t.text }}</div>
       <div v-if="ws.canUndoClose.value" class="toast">
-        Workspace closed and forgotten on this device
+        {{ deletedName ? `“${displayText(deletedName, 40)}” deleted` : "Workspace deleted" }} and forgotten on this device
         <button type="button" class="ul ml-2 font-medium" @click="undoClose">Undo</button>
       </div>
       <div v-if="ws.storageError.value && ws.storageError.value !== dismissedStorage" class="toast">
@@ -1153,7 +1203,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
       </div>
       <!-- another tab saved newer work: this tab stops saving until it reloads -->
       <div v-if="ws.staleTab.value" class="toast" role="alert">
-        This workspace was changed in another tab, so this tab no longer saves.
+        This workspace was changed or deleted in another tab, so this tab no longer saves.
         <template v-if="ws.dirtyCount.value">Download your edits first, then reload.</template>
         <template v-else>Reload to see the latest.</template>
         <span class="mt-1.5 flex gap-3">
@@ -1164,6 +1214,13 @@ function onSearchPick(path: string, line: number | null, query: string) {
     </div>
 
     <SearchPalette :open="searchOpen" :paths="ws.mdPaths.value" :text-of="textOf" @close="searchOpen = false" @pick="onSearchPick" />
+    <RenameDialog
+      :open="renaming"
+      :name="ws.entry.value?.auto === false ? ws.workspaceName.value : ''"
+      :auto="ws.entry.value?.auto !== false"
+      @close="renaming = false"
+      @save="saveName"
+    />
     <OpenDialog
       :mode="openMode"
       :busy="remote.busy"

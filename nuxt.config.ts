@@ -34,6 +34,7 @@ const JSON_LD = {
         "Relative images and links between files; slots to drop in missing images",
         "Customisable style for every element, with presets",
         "Side-by-side editing with live preview",
+        "Several local workspaces, each with its own files, edits and settings",
         "Export to PDF, standalone HTML, Markdown or zip",
         "Runs entirely in the browser; files are never uploaded",
       ],

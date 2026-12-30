@@ -16,7 +16,7 @@ const STEPS = [
   {
     target: "tree",
     title: "Your files",
-    body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list, remove a file with ×, or click the workspace name to close the whole workspace. ⌘\\ hides the list.",
+    body: "Every document and image you opened, as folders. Click a document to read it; images open large. Filter the list or remove a file with ×. ⌘\\ hides the list.",
   },
   {
     target: "doc",
@@ -31,7 +31,12 @@ const STEPS = [
   {
     target: "open",
     title: "Open more",
-    body: "Files, a zip, a whole folder, a link (a raw .md, a zip, or any GitHub file, folder or repository) or pasted text. Or drag files anywhere: drop on the left half to replace the workspace, on the right half to add to it.",
+    body: "Files, a zip, a whole folder, a link (a raw .md, a zip, or any GitHub file, folder or repository) or pasted text. Or drag files anywhere: drop on the left half to open them as a new workspace, on the right half to add them to this one.",
+  },
+  {
+    target: "workspace",
+    title: "Workspaces",
+    body: "Each folder, zip or link you open is a workspace of its own, kept on this device. Click its name to switch to another, start a new one, rename it or delete it.",
   },
   { target: "search", title: "Search everything", body: "⌘K finds a file by name or any text across all documents, and takes you to the match." },
   {
@@ -52,7 +57,7 @@ const STEPS = [
   {
     target: "help",
     title: "That's it",
-    body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your files are remembered on this device until you choose Close workspace.",
+    body: "The full guide, a syntax reference and keyboard shortcuts are under this menu, along with this tour. Your workspaces are remembered on this device until you delete them.",
   },
 ];
 
