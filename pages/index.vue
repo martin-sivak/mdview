@@ -1229,7 +1229,7 @@ function onSearchPick(path: string, line: number | null, query: string) {
       <div v-if="ws.canUndoClose.value" class="toast">
         {{ deletedName ? `“${displayText(deletedName, 40)}” deleted` : "Workspace deleted" }} and forgotten on this device
         <button type="button" class="ul ml-2 font-medium" aria-keyshortcuts="Meta+Z Control+Z" @click="undoClose">Undo</button
-        ><span class="text-muted ml-1 text-[12px]">⌘Z</span>
+        ><span class="ml-1 text-[12px] opacity-70">⌘Z</span>
       </div>
       <div v-if="ws.listUnsaved.value && !ws.storageBlocked.value && dismissedStorage !== 'list'" class="toast" role="alert">
         Browser storage is full, so the list of workspaces could not be saved. Delete a workspace you no longer need to make room.

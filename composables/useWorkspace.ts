@@ -757,6 +757,14 @@ function renameWorkspace(name: string) {
   // (unlisted, yet stored by this tab: it was listed then, so another tab deleted it)
   if (!listed && (!n || staleTab.value || (files.value.size > 0 && wsId !== "" && storedWsId === wsId))) return;
   updateEntry(slot, n ? { name: n, auto: false } : { name: label.value, auto: true });
+  // Into the revision record too (a rebuilt list keeps it), without a new
+  // revision: a name is not a change to the files, and makes no tab stale.
+  const k = K;
+  if (!staleTab.value && !storageBlocked)
+    void withLock(k, async () => {
+      const meta = (await idbGet(k.rev)) as RevMeta | undefined;
+      if (meta && meta.rev === knownRev && k === K) await idbSet(k.rev, { ...meta, name: n || undefined } satisfies RevMeta);
+    }).catch(() => {});
 }
 
 /**
@@ -842,6 +850,8 @@ async function recoverList() {
       const meta = (await idbGet(k.rev)) as RevMeta | undefined;
       // listed meanwhile (another tab), or its delete finished meanwhile: nothing to add
       if (wsEntries.value.some((e) => e.id === id) || readTombstones(k).length || !meta) continue;
+      // deleted meanwhile in another tab (its revision record stays): the record itself, listed afresh
+      if (!((await safe(kv.keys)()) as IDBValidKey[]).map(String).includes(k.data)) continue;
       // a name given by hand comes back as given; otherwise it follows what is opened, as before
       updateEntry(id, { name: meta?.name || meta?.label || "Recovered workspace", auto: !meta?.name, files: meta?.files ?? 0, size: meta?.size ?? 0, used: 0 });
     }
@@ -1404,8 +1414,9 @@ async function doRestore() {
       // a workspace stored before there was a list (or by an older build): listed now
       if (!wsEntries.value.some((e) => e.id === k.slot))
         updateEntry(k.slot, {
-          name: label.value,
-          auto: true,
+          // a name given by hand is kept in the revision record (a rebuilt list keeps it)
+          name: meta?.name || label.value,
+          auto: !meta?.name,
           files: list.length,
           size: list.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0),
           // the sample opened before there was a list: opening the sample again comes back to it

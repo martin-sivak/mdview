@@ -162,10 +162,11 @@ export const GUIDE_END = `## Exporting
 ## Workspaces
 
 Everything you open is kept together as a **workspace**: its files, its
-edits, and which document you were reading. Opening a folder, a zip, a link
-or the sample while files are open starts a new workspace, so nothing is
-replaced; **Add to this workspace** (drop on the right half of the page)
-adds to the one shown.
+edits, and which document you were reading. Opening a folder, a zip or a
+link while files are open starts a new workspace, so nothing is replaced
+(the sample has a workspace of its own, which opening it again returns to);
+**Add to this workspace** (drop on the right half of the page) adds to the
+one shown.
 
 - Switch between workspaces, start a new one, rename or delete one from the
   menu on the **workspace name**: after "mdview /" in the header, or at the

@@ -99,7 +99,7 @@ async function freshTab(): Promise<Ws> {
   sessionStorage.clear();
   return newTab();
 }
-const stored = (key: string) => db.store.get(key) as { files: { path: string; text?: string }[]; label: string } | undefined;
+const stored = (key: string) => db.store.get(key) as { files: { path: string; text?: string }[]; label: string; id?: string } | undefined;
 const registry = () => JSON.parse(localStorage.getItem("mdview.workspaces.v1") ?? "[]") as { id: string; name: string; files: number; settings?: unknown }[];
 
 describe("several workspaces", () => {
@@ -598,5 +598,23 @@ describe("several workspaces", () => {
     expect(ask).not.toHaveBeenCalled();
     expect(stored(`mdview.ws.${x}`)!.files[0]!.text).toBe("X 1 2");
     vi.unstubAllGlobals();
+  });
+
+  it("UI round 3: a name given by hand survives a rebuilt list, also for the workspace the tab reloads into", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "alpha" });
+    await settle();
+    await a.openAsWorkspace([md("b.md", "B")], { label: "proj" });
+    await settle();
+    // renamed, and no save after it
+    a.renameWorkspace("Named B");
+    await settle();
+    localStorage.setItem("mdview.workspaces.v1", "{damaged");
+    const r = await newTab();
+    await settle();
+    expect(r.workspaceName.value).toBe("Named B");
+    expect(r.workspaces.value.find((e) => e.name === "Named B")?.auto).toBe(false);
+    expect(r.workspaces.value.find((e) => e.name === "alpha")?.auto).toBe(true);
   });
 });
