@@ -25,7 +25,7 @@ import { applyPatch, diffSpans, makePatch, patchSize, type TextPatch } from "../
 import { displayText } from "../utils/md/remote";
 import { readClosed, removeClosed, writeClosed } from "../utils/md/closedDb";
 import { displayName, keysFor, MAIN, newSlotId, rememberSlot, type SlotKeys, type WsEntry } from "../utils/md/registry";
-import { activeSlot, deleteEntry, listUnsaved, updateEntry, wsEntries } from "./useRegistry";
+import { activeSlot, deleteEntry, listGuard, listUnsaved, updateEntry, wsEntries } from "./useRegistry";
 
 /**
  * idb-keyval calls that always fail as a rejected promise. Where reading
@@ -86,6 +86,8 @@ interface RevMeta {
   tab: string;
   /** what the workspace list shows of it, so a lost or damaged list can be rebuilt (see recoverList) */
   label?: string;
+  /** a name given by hand */
+  name?: string;
   files?: number;
   size?: number;
 }
@@ -545,7 +547,16 @@ async function closeWorkspace(): Promise<boolean> {
  * "edited"). Refused, changing nothing, once anything newer happened: in this
  * tab (a generation since the close) or in another (a newer stored revision).
  */
+/** From the click: a reload before the restored workspace is saved again would lose it (beforeunload asks) */
 async function undoCloseNow(): Promise<boolean> {
+  undoSaving = true;
+  try {
+    return await undoCloseSteps();
+  } finally {
+    undoSaving = false;
+  }
+}
+async function undoCloseSteps(): Promise<boolean> {
   const snap = closed;
   if (!snap || staleTab.value || generation !== snap.gen) {
     dropUndo();
@@ -623,10 +634,16 @@ async function switchToNow(id: string, opts: { keepUndo?: boolean } = {}): Promi
   if (saveTimer !== undefined || maxTimer !== undefined) runSave();
   await lastSave;
   await issued;
+  // typing while that save ran: those edits are saved too, not reported as unsaveable
+  for (let i = 0; i < 3 && !isStored() && !staleTab.value && !storageBlocked && !readFailed; i++) {
+    cancelSave();
+    await save();
+  }
   if (!isStored()) {
     const n = [...files.value.values()].filter((f) => f.dirty).length;
     const what = n ? `${n} edited file${n === 1 ? "" : "s"}` : "The files open now";
-    const why = staleTab.value ? "were not saved: another tab changed or deleted this workspace" : "could not be saved in this browser";
+    const were = n === 1 ? "was" : "were";
+    const why = staleTab.value ? `${were} not saved: another tab changed or deleted this workspace` : `could not be saved in this browser`;
     if (typeof confirm === "function" && !confirm(`${what} ${why}. Switch anyway? They will be lost.`)) return false;
   }
   switches++;
@@ -727,6 +744,11 @@ const undoClose = serial(undoCloseNow);
 const openAsWorkspace = serial(openAsWorkspaceNow);
 
 /** Name the workspace shown; an empty name goes back to following what is opened */
+/** Whether this tab may add the workspace shown to the list (not when it is out of date, or another tab deleted it) */
+function mayList(): boolean {
+  return wsEntries.value.some((e) => e.id === slot) || !(staleTab.value || (files.value.size > 0 && wsId !== "" && storedWsId === wsId));
+}
+listGuard.allow = mayList;
 function renameWorkspace(name: string) {
   const n = name.trim().slice(0, 200);
   const listed = wsEntries.value.some((e) => e.id === slot);
@@ -771,6 +793,10 @@ async function openAsWorkspaceNow(
   return res;
 }
 
+const givenName = (id: string) => {
+  const e = wsEntries.value.find((x) => x.id === id);
+  return e && !e.auto ? e.name : undefined;
+};
 const sizeOf = (list: WsFile[]) => list.reduce((n, f) => n + (f.blob?.size ?? f.size ?? 0), 0);
 
 /**
@@ -793,8 +819,31 @@ async function recoverList() {
       const k = keysFor(id);
       // only a workspace with a record (a deleted one keeps its revision, not its record)
       if (!all.has(k.data)) continue;
+      // A delete that never finished (its tombstone is written before the record
+      // goes, in localStorage or in IndexedDB): finished here, as restore() does
+      // for the workspace it opens. Not listed again either way.
+      const inIdb = (await readClosed<Tombstone>(k.closedDb).catch(() => [] as Tombstone[])).filter((t) => (t.slot ?? MAIN) === k.slot);
+      const tombs = [...readTombstones(k), ...inIdb];
+      if (tombs.length) {
+        const gone = await withLock(k, async () => {
+          const [d, m] = (await idbGetMany([k.data, k.rev])) as [StoredWorkspace | undefined, RevMeta | undefined];
+          if (!d || !isClosed(tombs, d.id, m)) return !d;
+          await idbDel(k.data);
+          writeTombstones(k, []);
+          if (inIdb.length)
+            void removeClosed(
+              inIdb.map((t) => t.key),
+              k.closedDb,
+            ).catch(() => {});
+          return true;
+        });
+        if (gone) continue;
+      }
       const meta = (await idbGet(k.rev)) as RevMeta | undefined;
-      updateEntry(id, { name: meta?.label || "Recovered workspace", auto: !meta?.label, files: meta?.files ?? 0, size: meta?.size ?? 0, used: 0 });
+      // listed meanwhile (another tab), or its delete finished meanwhile: nothing to add
+      if (wsEntries.value.some((e) => e.id === id) || readTombstones(k).length || !meta) continue;
+      // a name given by hand comes back as given; otherwise it follows what is opened, as before
+      updateEntry(id, { name: meta?.name || meta?.label || "Recovered workspace", auto: !meta?.name, files: meta?.files ?? 0, size: meta?.size ?? 0, used: 0 });
     }
   } catch {
     /* no key listing (or storage refused): nothing to rebuild from */
@@ -1212,7 +1261,7 @@ async function saveNow(onIssued?: () => void) {
       const put = record.files.length
         ? idbSetMany([
             [k.data, { ...record, rev }],
-            [k.rev, { rev, tab: TAB, label: record.label, files: record.files.length, size: sizeOf(record.files) } satisfies RevMeta],
+            [k.rev, { rev, tab: TAB, label: record.label, name: givenName(k.slot), files: record.files.length, size: sizeOf(record.files) } satisfies RevMeta],
           ])
         : idbDel(k.data).then(() => idbSetMany([[k.rev, { rev, tab: TAB } satisfies RevMeta]]));
       onIssued?.();
@@ -1438,6 +1487,17 @@ async function addImage(path: string, file: File | Blob) {
   await addFiles([{ path: p, kind: "image", blob, size: blob.size }], { open: current.value ?? undefined });
 }
 
+/** The name the workspace shown had while listed (see workspaceName) */
+const lastName = reactive({ slot: "", name: "" });
+watch(
+  () => wsEntries.value.find((e) => e.id === activeSlot.value),
+  (e) => {
+    if (e) Object.assign(lastName, { slot: e.id, name: displayName(e, label.value) });
+    else if (lastName.slot !== activeSlot.value) Object.assign(lastName, { slot: "", name: "" });
+  },
+  { immediate: true },
+);
+
 export function useWorkspace() {
   const paths = computed(() => sortPaths([...files.value.keys()]));
   const mdPaths = computed(() => paths.value.filter(isMarkdown));
@@ -1445,7 +1505,11 @@ export function useWorkspace() {
   const dirtyCount = computed(() => [...files.value.values()].filter((f) => f.dirty).length);
   const imageCount = computed(() => paths.value.filter(isImage).length);
   const entry = computed(() => wsEntries.value.find((e) => e.id === activeSlot.value));
-  const workspaceName = computed(() => displayName(entry.value, label.value));
+  const workspaceName = computed(() => {
+    // deleted in another tab (this one is out of date): still called what the user named it
+    if (!entry.value && lastName.slot === activeSlot.value) return lastName.name;
+    return displayName(entry.value, label.value);
+  });
   return {
     files,
     paths,

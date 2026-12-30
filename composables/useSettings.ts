@@ -9,7 +9,7 @@ import { compileStyles, mergeStyles, presetById } from "../utils/md/styles";
 import { DEFAULTS, sanitizeSettings, type Settings } from "../utils/md/settings";
 import { clone, effectiveSettings, SETTING_GROUPS, type SettingsOverride } from "../utils/md/registry";
 import { lsGet, lsSet } from "../utils/md/storage";
-import { activeSlot, updateEntry, wsEntries } from "./useRegistry";
+import { activeSlot, listGuard, updateEntry, wsEntries } from "./useRegistry";
 
 export type { Settings };
 export type SettingsScope = "global" | "workspace";
@@ -66,7 +66,9 @@ function saveGlobal() {
 }
 function saveOverrides(o: SettingsOverride) {
   // (settings of its own list a new workspace; none to drop leave the list as it is)
-  if (Object.keys(o).length || wsEntries.value.some((e) => e.id === activeSlot.value)) updateEntry(activeSlot.value, { settings: o });
+  const listed = wsEntries.value.some((e) => e.id === activeSlot.value);
+  // (not from a tab showing a workspace another tab deleted: it would list it again, empty)
+  if (listed || (Object.keys(o).length && listGuard.allow())) updateEntry(activeSlot.value, { settings: o });
 }
 
 /** Groups of fields where `obj` differs from `base` (a preset goes with its styles, a flavour with its changes) */

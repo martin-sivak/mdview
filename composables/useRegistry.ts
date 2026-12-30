@@ -9,6 +9,9 @@ export const activeSlot = ref(client ? initialSlot() : MAIN);
 /** All workspaces, most recently used first */
 export const wsEntries = ref<WsEntry[]>(client ? readRegistry() : []);
 
+/** Whether the workspace shown may be added to the list (useWorkspace sets it: not from a tab out of date) */
+export const listGuard = { allow: () => true };
+
 /** The list could not be written to localStorage (full): it lasts for this visit only */
 export const listUnsaved = ref(false);
 

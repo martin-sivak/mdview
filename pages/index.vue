@@ -246,9 +246,10 @@ function confirmReplace(url: string, fromDialog: boolean): boolean {
 async function openAsWorkspace(files: WsFile[], opts: { label?: string; open?: string; baseUrl?: string; sample?: boolean }) {
   const from = ws.slot.value;
   const hadFiles = hasFiles.value;
+  // going back to the sample's own workspace is not a new one
+  const backToSample = !!opts.sample && ws.workspaces.value.some((e) => e.sample);
   const res = await ws.openAsWorkspace(files, opts);
-  // (not for the sample: going back to its own workspace is not a new one)
-  if (res && hadFiles && ws.slot.value !== from && !opts.sample) toast("Opened as a new workspace. The one before is in the workspace menu.", 4500, "ws");
+  if (res && hadFiles && ws.slot.value !== from && !backToSample) toast("Opened as a new workspace. The one before is in the workspace menu.", 4500, "ws");
   return res;
 }
 
@@ -572,7 +573,8 @@ function reloadPage() {
 }
 async function downloadZip() {
   const blob = await ws.zipAll();
-  ws.download(`${(ws.label.value || "mdview").replace(/[^\w.\- ]+/g, "_")}.zip`, blob);
+  // named as the workspace is (renamed "Thesis": Thesis.zip)
+  ws.download(`${(ws.workspaceName.value.replace(/\.(md|markdown)$/i, "") || "mdview").replace(/[^\w.\- ]+/g, "_")}.zip`, blob);
   ws.markClean();
 }
 /**

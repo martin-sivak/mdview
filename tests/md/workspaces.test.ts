@@ -555,4 +555,48 @@ describe("several workspaces", () => {
     expect(b.workspaces.value.map((e) => e.name).sort()).toEqual(["alpha", "beta"]);
     expect(b.workspaces.value.find((e) => e.name === "beta")!.files).toBe(2);
   });
+
+  it("data round 2: rebuilding the list finishes a delete that never finished, and does not list it again", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "alpha" });
+    await settle();
+    await a.openAsWorkspace([md("x.md", "X")], { label: "ex" });
+    await settle();
+    const x = a.slot.value;
+    const id = stored(`mdview.ws.${x}`)!.id;
+    const rev = (db.store.get(`mdview.ws.${x}.rev`) as { rev: number }).rev;
+    // the tab went away mid-delete: out of the list, tombstone written, record still there
+    localStorage.setItem("mdview.workspaces.v1", JSON.stringify(registry().filter((e) => e.id !== x)));
+    localStorage.setItem(`mdview.closed.v1:${x}`, JSON.stringify([{ slot: x, ids: [id], rev, tab: "gone", key: "k1" }]));
+    await a.switchTo("main");
+    const b = await freshTab();
+    await settle();
+    expect(b.workspaces.value.some((e) => e.id === x)).toBe(false);
+    expect(stored(`mdview.ws.${x}`)).toBeUndefined();
+  });
+
+  it("data round 2: typing while a switch waits for a save is saved, not reported as lost", async () => {
+    vi.useFakeTimers();
+    const a = await freshTab();
+    await a.openAsWorkspace([md("a.md", "A")], { label: "alpha" });
+    await settle();
+    await a.openAsWorkspace([md("x.md", "X")], { label: "ex" });
+    await settle();
+    const x = a.slot.value;
+    db.hold = true;
+    a.updateText("x.md", "X 1");
+    await settle(450);
+    const sw = a.switchTo("main");
+    a.updateText("x.md", "X 1 2");
+    db.hold = false;
+    db.held.splice(0).forEach((f) => f());
+    const ask = vi.fn(() => false);
+    vi.stubGlobal("confirm", ask);
+    await settle(50);
+    expect(await sw).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    expect(stored(`mdview.ws.${x}`)!.files[0]!.text).toBe("X 1 2");
+    vi.unstubAllGlobals();
+  });
 });
