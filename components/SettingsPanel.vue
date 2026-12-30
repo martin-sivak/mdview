@@ -8,7 +8,11 @@ import { renderMarkdown } from "~/utils/md/render";
 const props = defineProps<{ tab: "style" | "syntax" | "view" }>();
 const emit = defineEmits<{ close: []; tab: [t: "style" | "syntax" | "view"]; toast: [msg: string] }>();
 
-const { settings, features, mergedStyles } = useSettings();
+// `settings` here is what the panel edits: the global settings, or this workspace's own (see useSettings)
+const { panel: settings, panelFeatures: features, panelStyles: mergedStyles, scope, ownCount, useGlobalAll } = useSettings();
+const ws = useWorkspace();
+// a choice to make only once there is more than one workspace (or this one has settings of its own)
+const showScope = computed(() => ws.workspaces.value.length > 1 || ownCount.value > 0 || scope.value === "workspace");
 const colorMode = useColorMode();
 
 // ----------------------------------------------------------------- tabs ---
@@ -166,6 +170,28 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
       </div>
       <button type="button" class="btn btn-icon ml-auto" aria-label="Close settings" @click="emit('close')"><Icon name="x" /></button>
     </div>
+    <div v-if="showScope" class="border-line border-b px-4 py-2.5">
+      <div class="flex items-center gap-2">
+        <span id="settings-scope" class="text-muted text-[12.5px]">Applies to</span>
+        <div class="seg" role="group" aria-labelledby="settings-scope">
+          <button type="button" :class="{ on: scope === 'global' }" :aria-pressed="scope === 'global'" @click="scope = 'global'">All workspaces</button>
+          <button type="button" :class="{ on: scope === 'workspace' }" :aria-pressed="scope === 'workspace'" @click="scope = 'workspace'">
+            This workspace
+          </button>
+        </div>
+      </div>
+      <p class="text-muted mt-1.5 text-[12px] leading-snug" aria-live="polite">
+        <template v-if="scope === 'workspace'">
+          Changes here apply to <span class="text-ink">{{ ws.workspaceName.value }}</span> only; the rest follow the settings for all workspaces.
+          <button v-if="ownCount" type="button" class="ul" @click="useGlobalAll">Use all-workspace settings</button>
+        </template>
+        <template v-else-if="ownCount">
+          <span class="text-ink">{{ ws.workspaceName.value }}</span> has {{ ownCount }} setting{{ ownCount === 1 ? "" : "s" }} of its own, which apply there
+          instead.
+        </template>
+        <template v-else>Changes here apply to every workspace that does not have its own.</template>
+      </p>
+    </div>
 
     <!-- STYLE -->
     <div
@@ -176,7 +202,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
       :aria-labelledby="`${uid}-tab-style`"
     >
       <section class="px-4 pt-4">
-        <h3 class="pane-title mb-2">Preset</h3>
+        <h3 class="pane-title mb-2 flex items-center justify-between">Preset<OwnBadge field="preset" /></h3>
         <div class="grid grid-cols-3 gap-1.5">
           <button
             v-for="p in PRESETS"
@@ -291,7 +317,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
       role="tabpanel"
       :aria-labelledby="`${uid}-tab-syntax`"
     >
-      <h3 class="pane-title mb-2">Flavour</h3>
+      <h3 class="pane-title mb-2 flex items-center justify-between">Flavour<OwnBadge field="profile" /></h3>
       <div class="space-y-1">
         <label v-for="id in profileIds" :key="id" class="flavour" :class="{ on: settings.profile === id }">
           <input type="radio" class="check mt-0.5" name="profile" :checked="settings.profile === id" @change="pickProfile(id)" />
@@ -329,6 +355,7 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
     >
       <section>
         <h3 class="pane-title mb-2">Theme</h3>
+        <p v-if="scope === 'workspace'" class="text-muted -mt-1 mb-2 text-[12px]">The theme is the same in every workspace.</p>
         <div class="flex gap-1.5">
           <button
             v-for="m in ['system', 'light', 'dark']"
@@ -345,12 +372,16 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
       </section>
       <section class="space-y-2">
         <h3 class="pane-title mb-2">Layout</h3>
-        <label class="feature"><input v-model="settings.showTree" type="checkbox" class="check" />File list</label>
-        <label class="feature"><input v-model="settings.showOutline" type="checkbox" class="check" />Table of contents</label>
-        <label class="feature"><input v-model="settings.syncScroll" type="checkbox" class="check" />Preview follows the editor</label>
+        <label class="feature"><input v-model="settings.showTree" type="checkbox" class="check" />File list<OwnBadge class="ml-auto" field="showTree" /></label>
+        <label class="feature"
+          ><input v-model="settings.showOutline" type="checkbox" class="check" />Table of contents<OwnBadge class="ml-auto" field="showOutline"
+        /></label>
+        <label class="feature"
+          ><input v-model="settings.syncScroll" type="checkbox" class="check" />Preview follows the editor<OwnBadge class="ml-auto" field="syncScroll"
+        /></label>
       </section>
       <section class="space-y-2">
-        <h3 class="pane-title mb-2">Privacy</h3>
+        <h3 class="pane-title mb-2 flex items-center justify-between">Privacy<OwnBadge field="remoteImages" /></h3>
         <label class="feature items-start">
           <input v-model="settings.remoteImages" type="checkbox" class="check mt-0.5" />
           <span
@@ -418,6 +449,23 @@ const changedFeatures = computed(() => Object.keys(settings.featureOverrides).le
 }
 .flavour.on {
   background: var(--chip-on);
+}
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.seg button {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.seg button.on {
+  background: var(--chip-on);
+  color: var(--ink);
+  font-weight: 500;
 }
 .feature {
   display: flex;

@@ -120,11 +120,14 @@ export function sanitizeOverride(data: unknown): SettingsOverride {
   return out;
 }
 
+/** A copy of plain JSON data (settings): unlike structuredClone it also copies Vue's reactive proxies */
+export const clone = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
+
 /** Settings with a workspace's overrides on top */
 export function effectiveSettings(global: Settings, o: SettingsOverride | undefined): Settings {
-  const s = structuredClone(global);
+  const s = clone(global);
   if (!o) return s;
-  for (const g of SETTING_GROUPS) if (g.every((k) => k in o)) for (const k of g) (s as unknown as Record<string, unknown>)[k] = structuredClone(o[k]);
+  for (const g of SETTING_GROUPS) if (g.every((k) => k in o)) for (const k of g) (s as unknown as Record<string, unknown>)[k] = clone(o[k]);
   return s;
 }
 
